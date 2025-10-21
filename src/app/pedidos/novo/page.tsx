@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Suspense } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
@@ -13,7 +13,7 @@ import { useLocation } from '@/hooks/useLocation';
 import { LocationRequest } from '@/components/LocationRequest';
 import { createServiceRequest } from '@/lib/serviceIntegration';
 
-export default function NovoServico() {
+function NovoServicoContent() {
   const { user } = useAuth();
   const { location } = useLocation();
   const router = useRouter();
@@ -380,5 +380,20 @@ export default function NovoServico() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function NovoServico() {
+  return (
+    <Suspense fallback={
+      <div className="min-h-screen bg-neutral-black flex items-center justify-center">
+        <div className="text-center">
+          <div className="animate-spin w-12 h-12 border-4 border-primary-orange border-t-transparent rounded-full mx-auto mb-4"></div>
+          <p className="text-white">Carregando...</p>
+        </div>
+      </div>
+    }>
+      <NovoServicoContent />
+    </Suspense>
   );
 }
