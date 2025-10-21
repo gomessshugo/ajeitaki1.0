@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { auth, db } from '@/lib/firebase';
@@ -10,7 +10,7 @@ import { Wrench, User, Mail, Lock, ArrowRight, Shield, AlertTriangle, Phone, Bri
 
 type Role = 'client' | 'professional';
 
-export default function UnifiedRegisterPage() {
+function RegisterPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialRole = (searchParams.get('type') === 'professional' ? 'professional' : 'client') as Role;
@@ -540,5 +540,20 @@ export default function UnifiedRegisterPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function UnifiedRegisterPage() {
+  return (
+    <Suspense fallback={
+      <div className="min-h-screen bg-gradient-to-br from-white via-gray-50 to-orange-50 flex items-center justify-center">
+        <div className="text-center">
+          <div className="animate-spin w-12 h-12 border-4 border-orange-500 border-t-transparent rounded-full mx-auto mb-4"></div>
+          <p className="text-gray-600">Carregando...</p>
+        </div>
+      </div>
+    }>
+      <RegisterPageContent />
+    </Suspense>
   );
 }
