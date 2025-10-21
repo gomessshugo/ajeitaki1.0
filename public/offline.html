@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AjeitaKi - Offline</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #333;
+    }
+
+    .offline-container {
+      background: white;
+      border-radius: 16px;
+      padding: 3rem;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.1);
+      text-align: center;
+      max-width: 500px;
+      width: 90%;
+    }
+
+    .offline-icon {
+      width: 80px;
+      height: 80px;
+      margin: 0 auto 2rem;
+      background: #f8f9fa;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 2rem;
+    }
+
+    .offline-title {
+      font-size: 2rem;
+      font-weight: 600;
+      margin-bottom: 1rem;
+      color: #1a202c;
+    }
+
+    .offline-subtitle {
+      font-size: 1.125rem;
+      color: #718096;
+      margin-bottom: 2rem;
+      line-height: 1.6;
+    }
+
+    .offline-actions {
+      display: flex;
+      gap: 1rem;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      padding: 12px 24px;
+      border: none;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s;
+      text-decoration: none;
+      display: inline-block;
+    }
+
+    .btn-primary {
+      background: #667eea;
+      color: white;
+    }
+
+    .btn-primary:hover {
+      background: #5a6fd8;
+      transform: translateY(-1px);
+    }
+
+    .btn-secondary {
+      background: #e2e8f0;
+      color: #4a5568;
+    }
+
+    .btn-secondary:hover {
+      background: #cbd5e0;
+      transform: translateY(-1px);
+    }
+
+    .connection-status {
+      margin-top: 2rem;
+      padding: 1rem;
+      border-radius: 8px;
+      font-size: 0.875rem;
+    }
+
+    .status-offline {
+      background: #fed7d7;
+      color: #c53030;
+      border: 1px solid #feb2b2;
+    }
+
+    .status-online {
+      background: #c6f6d5;
+      color: #2f855a;
+      border: 1px solid #9ae6b4;
+    }
+
+    .features-list {
+      text-align: left;
+      margin-top: 2rem;
+      background: #f8f9fa;
+      padding: 1.5rem;
+      border-radius: 8px;
+    }
+
+    .features-list h3 {
+      margin-bottom: 1rem;
+      color: #1a202c;
+      font-size: 1.125rem;
+    }
+
+    .features-list ul {
+      list-style: none;
+    }
+
+    .features-list li {
+      padding: 0.5rem 0;
+      color: #4a5568;
+      position: relative;
+      padding-left: 1.5rem;
+    }
+
+    .features-list li::before {
+      content: '✓';
+      position: absolute;
+      left: 0;
+      color: #48bb78;
+      font-weight: bold;
+    }
+
+    @media (max-width: 640px) {
+      .offline-container {
+        padding: 2rem;
+      }
+
+      .offline-title {
+        font-size: 1.5rem;
+      }
+
+      .offline-actions {
+        flex-direction: column;
+      }
+
+      .btn {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="offline-container">
+    <div class="offline-icon">
+      📡
+    </div>
+    
+    <h1 class="offline-title">Você está offline</h1>
+    
+    <p class="offline-subtitle">
+      Não foi possível conectar à internet. Verifique sua conexão e tente novamente.
+    </p>
+
+    <div class="offline-actions">
+      <button class="btn btn-primary" onclick="location.reload()">
+        Tentar novamente
+      </button>
+      <a href="/" class="btn btn-secondary">
+        Página inicial
+      </a>
+    </div>
+
+    <div class="connection-status" id="connectionStatus">
+      <span class="status-offline">🔴 Sem conexão</span>
+    </div>
+
+    <div class="features-list">
+      <h3>Funcionalidades offline limitadas:</h3>
+      <ul>
+        <li>Visualizar dados já carregados</li>
+        <li>Acessar páginas visitadas recentemente</li>
+        <li>Navegar pelo menu principal</li>
+        <li>Ver informações de perfil em cache</li>
+      </ul>
+    </div>
+  </div>
+
+  <script>
+    // Monitorar status de conexão
+    function updateConnectionStatus() {
+      const statusElement = document.getElementById('connectionStatus');
+      
+      if (navigator.onLine) {
+        statusElement.innerHTML = '<span class="status-online">🟢 Conectado - Atualizando...</span>';
+        statusElement.className = 'connection-status';
+        
+        // Tentar recarregar após um breve delay
+        setTimeout(() => {
+          location.reload();
+        }, 1000);
+      } else {
+        statusElement.innerHTML = '<span class="status-offline">🔴 Sem conexão</span>';
+        statusElement.className = 'connection-status';
+      }
+    }
+
+    // Verificar conexão ao carregar
+    updateConnectionStatus();
+
+    // Monitorar mudanças na conexão
+    window.addEventListener('online', updateConnectionStatus);
+    window.addEventListener('offline', updateConnectionStatus);
+
+    // Verificar periodicamente se voltou online
+    setInterval(() => {
+      if (navigator.onLine) {
+        fetch('/', { method: 'HEAD', cache: 'no-cache' })
+          .then(() => {
+            location.reload();
+          })
+          .catch(() => {
+            // Ainda offline
+          });
+      }
+    }, 10000); // Verificar a cada 10 segundos
+  </script>
+</body>
+</html>
