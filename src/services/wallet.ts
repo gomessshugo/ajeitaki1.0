@@ -106,9 +106,14 @@ class WalletService {
     const txRef = await addDoc(collection(db, this.transactionsCollection), transaction);
 
     // Atualizar saldo
+    // Usar getDoc para verificar se a carteira existe e obter o saldo atual
+    const walletDoc = await getDoc(walletRef);
+    const currentBalance = walletDoc.exists() ? (walletDoc.data().balance || 0) : 0;
+    const currentTotalReceived = walletDoc.exists() ? (walletDoc.data().totalReceived || 0) : 0;
+    
     await updateDoc(walletRef, {
-      balance: increment(amount),
-      totalReceived: increment(amount),
+      balance: currentBalance + amount,
+      totalReceived: currentTotalReceived + amount,
       lastTransaction: serverTimestamp(),
       updatedAt: serverTimestamp()
     });

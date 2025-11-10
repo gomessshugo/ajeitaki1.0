@@ -34,6 +34,15 @@ export default function ProfessionalCarteiraPage() {
   const [loading, setLoading] = useState(true);
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
   const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [withdrawMethod, setWithdrawMethod] = useState<'pix' | 'bank_transfer'>('pix');
+  const [pixKey, setPixKey] = useState('');
+  const [bankData, setBankData] = useState({
+    bank: '',
+    agency: '',
+    account: '',
+    accountType: 'checking' as 'checking' | 'savings'
+  });
+  const [processingWithdraw, setProcessingWithdraw] = useState(false);
 
   useEffect(() => {
     if (user) {
@@ -194,12 +203,15 @@ export default function ProfessionalCarteiraPage() {
                 Sacar
               </button>
 
-              <Link
-                href="/professional/dashboard"
+              <button
+                onClick={() => {
+                  // Mostrar modal com detalhes dos ganhos
+                  alert('Funcionalidade de ganhos será implementada em breve!');
+                }}
                 className="flex items-center justify-center gap-2 px-4 py-3 bg-white/20 text-white font-bold rounded-xl hover:bg-white/30 transition-all border border-white/30"
               >
                 Ver Ganhos
-              </Link>
+              </button>
             </div>
           </div>
         </div>
@@ -298,9 +310,107 @@ export default function ProfessionalCarteiraPage() {
                 placeholder="0.00"
                 min="10"
                 max={balance}
+                step="0.01"
                 className="w-full px-4 py-3 rounded-lg bg-neutral-black/50 border border-[var(--primary-orange)]/30 text-white focus:outline-none focus:ring-2 focus:ring-[var(--primary-orange)]/50"
               />
             </div>
+
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-gray-300 mb-2">
+                Método de Saque
+              </label>
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setWithdrawMethod('pix')}
+                  className={`flex-1 px-4 py-3 rounded-lg border transition-all ${
+                    withdrawMethod === 'pix'
+                      ? 'bg-[var(--primary-orange)]/20 border-[var(--primary-orange)] text-white'
+                      : 'bg-neutral-black/50 border-[var(--primary-orange)]/30 text-gray-400 hover:border-[var(--primary-orange)]/50'
+                  }`}
+                >
+                  PIX
+                </button>
+                <button
+                  onClick={() => setWithdrawMethod('bank_transfer')}
+                  className={`flex-1 px-4 py-3 rounded-lg border transition-all ${
+                    withdrawMethod === 'bank_transfer'
+                      ? 'bg-[var(--primary-orange)]/20 border-[var(--primary-orange)] text-white'
+                      : 'bg-neutral-black/50 border-[var(--primary-orange)]/30 text-gray-400 hover:border-[var(--primary-orange)]/50'
+                  }`}
+                >
+                  Transferência
+                </button>
+              </div>
+            </div>
+
+            {withdrawMethod === 'pix' ? (
+              <div className="mb-4">
+                <label className="block text-sm font-medium text-gray-300 mb-2">
+                  Chave PIX
+                </label>
+                <input
+                  type="text"
+                  value={pixKey}
+                  onChange={(e) => setPixKey(e.target.value)}
+                  placeholder="CPF, e-mail, telefone ou chave aleatória"
+                  className="w-full px-4 py-3 rounded-lg bg-neutral-black/50 border border-[var(--primary-orange)]/30 text-white focus:outline-none focus:ring-2 focus:ring-[var(--primary-orange)]/50"
+                />
+              </div>
+            ) : (
+              <div className="space-y-4 mb-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-300 mb-2">
+                    Banco
+                  </label>
+                  <input
+                    type="text"
+                    value={bankData.bank}
+                    onChange={(e) => setBankData({ ...bankData, bank: e.target.value })}
+                    placeholder="Ex: Banco do Brasil"
+                    className="w-full px-4 py-3 rounded-lg bg-neutral-black/50 border border-[var(--primary-orange)]/30 text-white focus:outline-none focus:ring-2 focus:ring-[var(--primary-orange)]/50"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-300 mb-2">
+                      Agência
+                    </label>
+                    <input
+                      type="text"
+                      value={bankData.agency}
+                      onChange={(e) => setBankData({ ...bankData, agency: e.target.value })}
+                      placeholder="0000"
+                      className="w-full px-4 py-3 rounded-lg bg-neutral-black/50 border border-[var(--primary-orange)]/30 text-white focus:outline-none focus:ring-2 focus:ring-[var(--primary-orange)]/50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-300 mb-2">
+                      Conta
+                    </label>
+                    <input
+                      type="text"
+                      value={bankData.account}
+                      onChange={(e) => setBankData({ ...bankData, account: e.target.value })}
+                      placeholder="00000-0"
+                      className="w-full px-4 py-3 rounded-lg bg-neutral-black/50 border border-[var(--primary-orange)]/30 text-white focus:outline-none focus:ring-2 focus:ring-[var(--primary-orange)]/50"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-300 mb-2">
+                    Tipo de Conta
+                  </label>
+                  <select
+                    value={bankData.accountType}
+                    onChange={(e) => setBankData({ ...bankData, accountType: e.target.value as 'checking' | 'savings' })}
+                    className="w-full px-4 py-3 rounded-lg bg-neutral-black/50 border border-[var(--primary-orange)]/30 text-white focus:outline-none focus:ring-2 focus:ring-[var(--primary-orange)]/50"
+                  >
+                    <option value="checking">Conta Corrente</option>
+                    <option value="savings">Conta Poupança</option>
+                  </select>
+                </div>
+              </div>
+            )}
 
             <p className="text-sm text-gray-400 mb-6">
               Saldo disponível: R$ {balance.toFixed(2)}
@@ -314,16 +424,43 @@ export default function ProfessionalCarteiraPage() {
                 Cancelar
               </button>
               <button
-                onClick={() => {
-                  // Implementar lógica de saque
-                  alert('Saque solicitado com sucesso! Será processado em até 2 dias úteis.');
-                  setShowWithdrawModal(false);
-                  setWithdrawAmount('');
+                onClick={async () => {
+                  if (!user) return;
+                  
+                  const amount = parseFloat(withdrawAmount);
+                  if (!amount || amount < 10 || amount > balance) return;
+                  
+                  setProcessingWithdraw(true);
+                  try {
+                    const { requestWithdrawal } = await import('@/services/payments');
+                    
+                    await requestWithdrawal({
+                      professionalId: user.uid,
+                      amount,
+                      method: withdrawMethod,
+                      pixKey: withdrawMethod === 'pix' ? pixKey : undefined,
+                      bankData: withdrawMethod === 'bank_transfer' ? bankData : undefined
+                    });
+                    
+                    alert('✅ Saque solicitado com sucesso! Será processado em até 2 dias úteis.');
+                    setShowWithdrawModal(false);
+                    setWithdrawAmount('');
+                    setPixKey('');
+                    setBankData({ bank: '', agency: '', account: '', accountType: 'checking' });
+                    
+                    // Recarregar dados
+                    loadWalletData();
+                  } catch (error: any) {
+                    console.error('❌ Erro ao solicitar saque:', error);
+                    alert(error.message || 'Erro ao solicitar saque. Tente novamente.');
+                  } finally {
+                    setProcessingWithdraw(false);
+                  }
                 }}
-                disabled={!withdrawAmount || parseFloat(withdrawAmount) < 10 || parseFloat(withdrawAmount) > balance}
+                disabled={!withdrawAmount || parseFloat(withdrawAmount) < 10 || parseFloat(withdrawAmount) > balance || processingWithdraw || (withdrawMethod === 'pix' && !pixKey) || (withdrawMethod === 'bank_transfer' && (!bankData.bank || !bankData.agency || !bankData.account))}
                 className="flex-1 px-4 py-3 bg-gradient-to-r from-[var(--primary-orange)] to-orange-600 text-white font-bold rounded-xl hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Confirmar
+                {processingWithdraw ? 'Processando...' : 'Confirmar'}
               </button>
             </div>
           </div>

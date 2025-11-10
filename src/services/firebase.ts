@@ -396,6 +396,53 @@ export const usersService = {
     }
   },
 
+  async getProfessionals(options?: {
+    specialties?: string[];
+    city?: string;
+    limit?: number;
+  }): Promise<User[]> {
+    try {
+      let q = query(
+        collection(db, 'users'),
+        where('type', '==', 'professional'),
+        where('status', '==', 'active')
+      );
+
+      if (options?.specialties && options.specialties.length === 1) {
+        q = query(q, where('professionalData.specialties', 'array-contains', options.specialties[0]));
+      }
+
+      const snapshot = await getDocs(q);
+      let professionals = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+        createdAt: doc.data().createdAt?.toDate(),
+        updatedAt: doc.data().updatedAt?.toDate()
+      })) as User[];
+
+      if (options?.specialties && options.specialties.length > 1) {
+        professionals = professionals.filter(prof =>
+          options.specialties?.every(specialty => prof.professionalData?.specialties?.includes(specialty))
+        );
+      }
+
+      if (options?.city) {
+        professionals = professionals.filter(prof =>
+          prof.clientData?.address.city?.toLowerCase() === options.city?.toLowerCase()
+        );
+      }
+
+      if (options?.limit && professionals.length > options.limit) {
+        professionals = professionals.slice(0, options.limit);
+      }
+
+      return professionals;
+    } catch (error) {
+      console.error('Erro ao buscar profissionais:', error);
+      throw error;
+    }
+  },
+
   // Atualizar usuário
   async update(userId: string, updates: Partial<User>): Promise<void> {
     try {

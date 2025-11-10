@@ -2,264 +2,447 @@
 
 import { useState, useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { useTheme } from '@/context/ThemeContext';
-import { auth, db } from '@/lib/firebase';
+import { db } from '@/lib/firebase';
 import { collection, query, where, orderBy, onSnapshot } from 'firebase/firestore';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
-  Briefcase, Award, Settings, LogOut, Sun, Moon, Clock, DollarSign,
-  MapPin, CheckCircle, XCircle, Eye, User
+  Briefcase, Award, Settings, Sun, Moon, Clock, DollarSign,
+  MapPin, CheckCircle, XCircle, Eye, User, Bell, Wallet, MessageSquare
 } from 'lucide-react';
 import ProfessionalBottomNav from '@/components/ProfessionalBottomNav';
+import { formatDistance } from '@/services/location';
 
-interface Job {
+interface ServiceRequest {
   id: string;
   title: string;
   description: string;
   clientName: string;
+  clientId: string;
+  client?: {
+    id: string;
+    name: string;
+    email?: string;
+    photoURL?: string;
+    avatar?: string;
+  };
   status: string;
   budget: number;
+  createdAt: any;
+  category: string;
+  urgency: string;
+  location: any;
+  professionalId?: string;
+}
+
+interface Proposal {
+  id: string;
+  serviceRequestId: string;
+  professionalId: string;
+  professionalName: string;
+  value: number;
+  estimatedDuration: string;
+  message: string;
+  status: string;
   createdAt: any;
 }
 
 export default function ProfessionalJobsPage() {
   const { user } = useAuth();
-  const { theme, toggleTheme } = useTheme();
   const router = useRouter();
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [serviceRequests, setServiceRequests] = useState<ServiceRequest[]>([]);
+  const [myProposals, setMyProposals] = useState<Proposal[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'all' | 'active' | 'completed'>('all');
+  const [filter, setFilter] = useState<'all' | 'pending' | 'accepted' | 'completed'>('all');
 
+  // 🔥 CARREGAR TEMA DO LOCALSTORAGE
+  useEffect(() => {
+    const savedTheme = localStorage.getItem('theme') as 'dark' | 'light' | null;
+    if (savedTheme) {
+      setTheme(savedTheme);
+      document.documentElement.setAttribute('data-theme', savedTheme);
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    const newTheme = theme === 'dark' ? 'light' : 'dark';
+    setTheme(newTheme);
+    document.documentElement.setAttribute('data-theme', newTheme);
+    localStorage.setItem('theme', newTheme);
+  };
+
+  // 🔥 CARREGAR SERVIÇOS REAIS DO FIRESTORE
   useEffect(() => {
     if (!user) return;
 
+    console.log('🔥 Carregando TODOS os pedidos disponíveis para profissional:', user.uid);
+
+    // Buscar TODOS os pedidos (não apenas os atribuídos)
     const q = query(
       collection(db, 'service_requests'),
-      where('professionalId', '==', user.uid),
       orderBy('createdAt', 'desc')
     );
 
     const unsubscribe = onSnapshot(q, (querySnapshot) => {
-      const jobsList: Job[] = [];
+      const requests: ServiceRequest[] = [];
       querySnapshot.forEach((doc) => {
-        jobsList.push({ id: doc.id, ...doc.data() } as Job);
+        const data = doc.data();
+        requests.push({ id: doc.id, ...data } as ServiceRequest);
       });
-      setJobs(jobsList);
+      console.log('📥 TODOS os pedidos carregados:', requests.length);
+      console.log('📋 Pedidos encontrados:', requests.map(r => ({ id: r.id, title: r.title, status: r.status, professionalId: r.professionalId })));
+      setServiceRequests(requests);
+      setLoading(false);
+    }, (error) => {
+      console.error('❌ Erro ao carregar serviços:', error);
       setLoading(false);
     });
 
     return () => unsubscribe();
   }, [user]);
 
-  const filteredJobs = jobs.filter(job => {
+  // 🔥 CARREGAR PROPOSTAS REAIS DO FIRESTORE
+  useEffect(() => {
+    if (!user) return;
+
+    console.log('🔥 Carregando propostas reais do profissional:', user.uid);
+
+    const q = query(
+      collection(db, 'proposals'),
+      where('professionalId', '==', user.uid),
+      orderBy('createdAt', 'desc')
+    );
+
+    const unsubscribe = onSnapshot(q, (querySnapshot) => {
+      const proposals: Proposal[] = [];
+      querySnapshot.forEach((doc) => {
+        proposals.push({ id: doc.id, ...doc.data() } as Proposal);
+      });
+      console.log('📥 Propostas reais carregadas:', proposals.length);
+      setMyProposals(proposals);
+    }, (error) => {
+      console.error('❌ Erro ao carregar propostas:', error);
+    });
+
+    return () => unsubscribe();
+  }, [user]);
+
+  const getStatusColor = (status: string) => {
+    switch (status) {
+      case 'pending':
+        return 'bg-yellow-500/20 text-yellow-400';
+      case 'accepted':
+        return 'bg-green-500/20 text-green-400';
+      case 'completed':
+        return 'bg-blue-500/20 text-blue-400';
+      case 'rejected':
+        return 'bg-red-500/20 text-red-400';
+      default:
+        return 'bg-gray-500/20 text-gray-400';
+    }
+  };
+
+  const getStatusText = (status: string) => {
+    switch (status) {
+      case 'pending':
+        return 'Pendente';
+      case 'accepted':
+        return 'Aceito';
+      case 'completed':
+        return 'Concluído';
+      case 'rejected':
+        return 'Rejeitado';
+      default:
+        return status;
+    }
+  };
+
+  const formatAddress = (address: any): string => {
+    if (!address) return '';
+    if (typeof address === 'string') return address;
+    if (typeof address === 'object') {
+      const { street, number, neighborhood, city, state, cep } = address;
+      return `${street || ''} ${number || ''}, ${neighborhood || ''}, ${city || ''} - ${state || ''} ${cep || ''}`.trim();
+    }
+    return '';
+  };
+
+  const filteredRequests = serviceRequests.filter(request => {
     if (filter === 'all') return true;
-    if (filter === 'active') return job.status === 'accepted' || job.status === 'in_progress';
-    if (filter === 'completed') return job.status === 'completed';
+    if (filter === 'pending') return request.status === 'pending';
+    if (filter === 'accepted') return request.status === 'accepted';
+    if (filter === 'completed') return request.status === 'completed';
     return true;
   });
 
-  const getStatusBadge = (status: string) => {
-    const styles = {
-      accepted: 'bg-[var(--primary-orange)]/20 text-[var(--primary-orange)] border-[var(--primary-orange)]/30',
-      in_progress: 'bg-blue-500/20 text-blue-400 border-blue-500/30',
-      completed: 'bg-green-500/20 text-green-400 border-green-500/30',
-      cancelled: 'bg-red-500/20 text-red-400 border-red-500/30'
-    };
-
-    const labels = {
-      accepted: 'Aceito',
-      in_progress: 'Em Andamento',
-      completed: 'Concluído',
-      cancelled: 'Cancelado'
-    };
-
+  if (loading) {
     return (
-      <span className={`px-3 py-1 rounded-lg text-xs font-bold border ${styles[status as keyof typeof styles] || 'bg-gray-500/20 text-gray-400'}`}>
-        {labels[status as keyof typeof labels] || status}
-      </span>
+      <div className="min-h-screen bg-neutral-black flex items-center justify-center">
+        <div className="text-center">
+          <div className="animate-spin w-12 h-12 border-4 border-[var(--primary-orange)] border-t-transparent rounded-full mx-auto mb-4"></div>
+          <p className="text-white">Carregando trabalhos...</p>
+        </div>
+      </div>
     );
-  };
+  }
 
   return (
-    <div className="layout-professional min-h-screen pb-24">
+    <div className="layout-professional min-h-screen pb-24" data-theme={theme}>
       {/* Header */}
-      <header className="border-b border-[var(--primary-orange)]/30 bg-neutral-black/95 backdrop-blur-sm sticky top-0 z-40 shadow-lg">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between items-center py-3 sm:py-4">
-            <Link href="/professional/dashboard" className="flex items-center space-x-2 sm:space-x-3">
-              <div className="bg-gradient-to-r from-[var(--primary-orange)] via-orange-500 to-red-500 p-2 rounded-xl shadow-lg flex-shrink-0">
-                <Award className="h-5 w-5 sm:h-6 sm:w-6 text-white" />
-              </div>
-              <div className="hidden sm:block">
-                <h1 className="text-lg sm:text-xl font-bold text-white">AjeitaKi Pro</h1>
-                <p className="text-xs font-semibold text-[var(--primary-orange)]">Profissional</p>
-              </div>
-              <div className="sm:hidden">
-                <h1 className="text-lg font-bold text-white">AjeitaKi Pro</h1>
-              </div>
-            </Link>
-
-            <div className="flex items-center space-x-1 sm:space-x-2">
-              <button 
-                onClick={toggleTheme}
-                className="p-2 rounded-lg transition-all duration-300 text-yellow-400 hover:text-yellow-300 bg-yellow-400/10 hover:bg-yellow-400/20"
-              >
-                {theme === 'dark' ? <Sun className="h-4 w-4 sm:h-5 sm:w-5" /> : <Moon className="h-4 w-4 sm:h-5 sm:w-5" />}
-              </button>
-
-              <Link href="/professional/settings" className="text-gray-400 hover:text-[var(--primary-orange)] p-2 hover:bg-neutral-black-light/50 rounded-lg transition-colors">
-                <Settings className="h-4 w-4 sm:h-5 sm:w-5" />
-              </Link>
-              
-              <button
-                onClick={async () => {
-                  await auth.signOut();
-                  router.push('/');
-                }}
-                className="text-gray-400 hover:text-[var(--primary-orange)] p-2 hover:bg-neutral-black-light/50 rounded-lg transition-colors"
-              >
-                <LogOut className="h-4 w-4 sm:h-5 sm:w-5" />
-              </button>
-            </div>
+      <div className="bg-neutral-black/95 backdrop-blur-sm border-b border-[var(--primary-orange)]/30 p-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center space-x-3">
+            <h1 className="text-xl font-bold text-white">Pedidos Disponíveis</h1>
           </div>
-        </div>
-      </header>
-
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
-        {/* Page Header */}
-        <div className="mb-8">
-          <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-2xl p-6 sm:p-8 relative overflow-hidden">
-            <div className="absolute top-0 right-0 w-32 h-32 bg-[var(--primary-orange)]/10 rounded-full -translate-y-16 translate-x-16"></div>
+          
+          <div className="flex items-center space-x-2">
+            <button 
+              onClick={toggleTheme}
+              className="p-2 text-gray-400 hover:text-white transition-colors"
+            >
+              {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+            </button>
             
-            <div className="relative z-10">
-              <div className="flex items-center gap-3 mb-2">
-                <div className="p-3 bg-[var(--primary-orange)]/20 rounded-xl">
-                  <Briefcase className="h-6 w-6 text-[var(--primary-orange)]" />
-                </div>
-                <h1 className="text-2xl sm:text-4xl font-bold text-white">
-                  Meus Trabalhos
-                </h1>
+            <Link href="/professional/settings">
+              <Settings className="h-5 w-5 text-gray-400 hover:text-white transition-colors" />
+            </Link>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="p-4 lg:p-8">
+        {/* Stats Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+          <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-xl p-6">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-gray-400 text-sm">Total de Trabalhos</p>
+                <p className="text-2xl font-bold text-white">{serviceRequests.length}</p>
               </div>
-              <p className="text-sm sm:text-base text-gray-400">
-                Gerencie seus trabalhos aceitos
-              </p>
+              <div className="p-3 bg-[var(--primary-orange)]/20 rounded-xl">
+                <Briefcase className="h-6 w-6 text-[var(--primary-orange)]" />
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-xl p-6">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-gray-400 text-sm">Pendentes</p>
+                <p className="text-2xl font-bold text-white">{serviceRequests.filter(r => r.status === 'pending').length}</p>
+              </div>
+              <div className="p-3 bg-yellow-500/20 rounded-xl">
+                <Clock className="h-6 w-6 text-yellow-500" />
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-xl p-6">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-gray-400 text-sm">Aceitos</p>
+                <p className="text-2xl font-bold text-white">{serviceRequests.filter(r => r.status === 'accepted').length}</p>
+              </div>
+              <div className="p-3 bg-green-500/20 rounded-xl">
+                <CheckCircle className="h-6 w-6 text-green-500" />
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-xl p-6">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-gray-400 text-sm">Concluídos</p>
+                <p className="text-2xl font-bold text-white">{serviceRequests.filter(r => r.status === 'completed').length}</p>
+              </div>
+              <div className="p-3 bg-blue-500/20 rounded-xl">
+                <Award className="h-6 w-6 text-blue-500" />
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Filters */}
-        <div className="flex gap-2 mb-6 overflow-x-auto">
+        {/* Filter Tabs */}
+        <div className="flex space-x-1 bg-neutral-black-light/50 rounded-xl p-1 mb-6">
           {[
-            { id: 'all', label: 'Todos' },
-            { id: 'active', label: 'Ativos' },
-            { id: 'completed', label: 'Concluídos' }
-          ].map((f) => (
+            { key: 'all', label: 'Todos' },
+            { key: 'pending', label: 'Pendentes' },
+            { key: 'accepted', label: 'Aceitos' },
+            { key: 'completed', label: 'Concluídos' }
+          ].map((tab) => (
             <button
-              key={f.id}
-              onClick={() => setFilter(f.id as any)}
-              className={`px-4 py-2 rounded-lg font-semibold whitespace-nowrap transition-all ${
-                filter === f.id
+              key={tab.key}
+              onClick={() => setFilter(tab.key as any)}
+              className={`flex-1 px-4 py-2 rounded-lg font-medium transition-colors ${
+                filter === tab.key
                   ? 'bg-[var(--primary-orange)] text-white'
-                  : 'bg-neutral-black-light/50 text-gray-400 hover:text-white border border-[var(--primary-orange)]/30'
+                  : 'text-gray-400 hover:text-white'
               }`}
             >
-              {f.label}
+              {tab.label}
             </button>
           ))}
         </div>
 
-        {/* Stats */}
-        <div className="grid grid-cols-3 gap-4 mb-8">
-          <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-xl p-4 text-center">
-            <p className="text-2xl font-black text-white">{jobs.length}</p>
-            <p className="text-xs text-gray-400 mt-1">Total</p>
-          </div>
-          <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-xl p-4 text-center">
-            <p className="text-2xl font-black text-white">
-              {jobs.filter(j => j.status === 'accepted' || j.status === 'in_progress').length}
-            </p>
-            <p className="text-xs text-gray-400 mt-1">Ativos</p>
-          </div>
-          <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-xl p-4 text-center">
-            <p className="text-2xl font-black text-white">
-              {jobs.filter(j => j.status === 'completed').length}
-            </p>
-            <p className="text-xs text-gray-400 mt-1">Concluídos</p>
-          </div>
-        </div>
-
         {/* Jobs List */}
         <div className="space-y-4">
-          {loading ? (
+          {filteredRequests.length === 0 ? (
             <div className="text-center py-12">
-              <div className="animate-spin w-12 h-12 border-4 border-[var(--primary-orange)] border-t-transparent rounded-full mx-auto"></div>
-              <p className="mt-4 text-gray-400">Carregando trabalhos...</p>
-            </div>
-          ) : filteredJobs.length === 0 ? (
-            <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-xl p-12 text-center">
               <Briefcase className="h-16 w-16 text-gray-600 mx-auto mb-4" />
-              <h3 className="text-lg font-bold text-white mb-2">Nenhum trabalho encontrado</h3>
-              <p className="text-gray-400">Aceite trabalhos no dashboard</p>
+              <h3 className="text-lg font-bold text-white mb-2">
+                {filter === 'all' ? 'Nenhum pedido encontrado' : 
+                 filter === 'pending' ? 'Nenhum pedido pendente' :
+                 filter === 'accepted' ? 'Nenhum pedido aceito' :
+                 'Nenhum pedido concluído'}
+              </h3>
+              <p className="text-gray-400">
+                {filter === 'all' ? 'Nenhum pedido foi criado pelos clientes ainda' : 
+                 'Pedidos aparecerão aqui quando estiverem disponíveis'}
+              </p>
             </div>
           ) : (
-            filteredJobs.map((job) => (
-              <div
-                key={job.id}
-                className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 hover:border-[var(--primary-orange)]/60 rounded-xl p-6 transition-all"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+            filteredRequests.map((request) => (
+              <div key={request.id} className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/20 rounded-xl p-6 hover:border-[var(--primary-orange)]/40 transition-all">
+                    <div className="flex items-start justify-between">
                   <div className="flex-1">
-                    <div className="flex items-start gap-3 mb-3">
-                      <div className="p-2 bg-[var(--primary-orange)]/20 rounded-lg">
-                        <Briefcase className="h-5 w-5 text-[var(--primary-orange)]" />
+                    <div className="flex items-center gap-3 mb-3">
+                      <div className="w-10 h-10 bg-gradient-to-br from-[var(--primary-orange)] to-orange-600 rounded-xl flex items-center justify-center flex-shrink-0">
+                        <Briefcase className="h-5 w-5 text-white" />
                       </div>
                       <div className="flex-1">
-                        <h3 className="text-lg font-bold text-white mb-1">
-                          {job.title}
+                        <h3 className="text-white font-bold text-lg leading-tight mb-1">
+                          {request.title}
                         </h3>
-                        <div className="flex items-center gap-2 text-sm text-gray-400">
-                          <User className="h-3 w-3" />
-                          <span>{job.clientName}</span>
+                        <p className="text-gray-300 text-sm mb-2">{request.description}</p>
+                        <div className="flex items-center gap-4 text-sm text-gray-400">
+                          <span className="flex items-center gap-2">
+                            {/* Foto de perfil do cliente */}
+                            {(() => {
+                              const clientPhoto = request.client?.photoURL || request.client?.avatar;
+                              const clientName = request.client?.name || request.clientName || 'Cliente';
+                              
+                              if (clientPhoto) {
+                                return (
+                                  <>
+                                    <img 
+                                      src={clientPhoto} 
+                                      alt={clientName}
+                                      className="w-6 h-6 rounded-full object-cover border border-[var(--primary-orange)]/30"
+                                      onError={(e) => {
+                                        // Se a imagem falhar, mostrar inicial
+                                        const target = e.target as HTMLImageElement;
+                                        target.style.display = 'none';
+                                        const parent = target.parentElement;
+                                        if (parent) {
+                                          const fallback = document.createElement('div');
+                                          fallback.className = 'w-6 h-6 rounded-full bg-gradient-to-br from-[var(--primary-orange)] to-orange-600 flex items-center justify-center text-white text-xs font-bold';
+                                          fallback.textContent = clientName.charAt(0).toUpperCase();
+                                          parent.insertBefore(fallback, target);
+                                        }
+                                      }}
+                                    />
+                                    <span>{clientName}</span>
+                                  </>
+                                );
+                              } else {
+                                return (
+                                  <>
+                                    <div className="w-6 h-6 rounded-full bg-gradient-to-br from-[var(--primary-orange)] to-orange-600 flex items-center justify-center text-white text-xs font-bold">
+                                      {clientName.charAt(0).toUpperCase()}
+                                    </div>
+                                    <span>{clientName}</span>
+                                  </>
+                                );
+                              }
+                            })()}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <DollarSign className="h-4 w-4" />
+                            R$ {request.budget}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Clock className="h-4 w-4" />
+                            {request.urgency}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <MapPin className="h-4 w-4" />
+                            {formatAddress(request.location)}
+                          </span>
+                          {/* Exibir distância se disponível */}
+                          {'distance' in request && typeof (request as any).distance === 'number' && (
+                            <span className="flex items-center gap-1 text-[var(--primary-orange)]">
+                              📍 {formatDistance((request as any).distance)}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
-
-                    <p className="text-sm text-gray-300 mb-4">
-                      {job.description}
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-4">
+                    
+                    <div className="flex items-center justify-between mt-4">
                       <div className="flex items-center gap-2">
-                        <DollarSign className="h-4 w-4 text-[var(--primary-orange)]" />
-                        <span className="text-sm font-semibold text-white">
-                          R$ {job.budget}
+                        <span className={`px-3 py-1 rounded-full text-xs font-medium ${getStatusColor(request.status)}`}>
+                          {getStatusText(request.status)}
+                        </span>
+                        <span className="text-xs text-gray-500">
+                          {new Date(request.createdAt?.toDate?.() || request.createdAt).toLocaleDateString('pt-BR')}
                         </span>
                       </div>
                       
                       <div className="flex items-center gap-2">
-                        <Clock className="h-4 w-4 text-gray-400" />
-                        <span className="text-sm text-gray-400">
-                          {job.createdAt?.toDate?.()?.toLocaleDateString?.('pt-BR') || 'Data indisponível'}
-                        </span>
+                        <button className="px-3 py-1 bg-gray-600 hover:bg-gray-700 text-white rounded-lg text-sm font-medium transition-colors flex items-center gap-1">
+                          <Eye className="h-4 w-4" />
+                          Ver Detalhes
+                        </button>
+                        {request.status === 'accepted' && (
+                          <button className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded-lg text-sm font-medium transition-colors flex items-center gap-1">
+                            <CheckCircle className="h-4 w-4" />
+                            Marcar Concluído
+                          </button>
+                        )}
                       </div>
-
-                      {getStatusBadge(job.status)}
                     </div>
                   </div>
-
-                  <Link
-                    href={`/professional/jobs/${job.id}`}
-                    className="flex items-center gap-2 px-4 py-2 bg-neutral-black-light/50 border border-[var(--primary-orange)]/50 text-[var(--primary-orange)] hover:bg-[var(--primary-orange)]/10 rounded-lg transition-all"
-                  >
-                    <Eye className="h-4 w-4" />
-                    <span className="font-semibold">Ver Detalhes</span>
-                  </Link>
                 </div>
               </div>
             ))
           )}
         </div>
+
+        {/* My Proposals Section */}
+        {myProposals.length > 0 && (
+          <div className="mt-8">
+            <h2 className="text-xl font-bold text-white mb-6">Minhas Propostas</h2>
+            <div className="space-y-4">
+              {myProposals.map((proposal) => (
+                <div key={proposal.id} className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/20 rounded-xl p-6">
+                  <div className="flex items-start justify-between">
+                    <div className="flex-1">
+                      <h3 className="text-white font-bold text-lg mb-2">
+                        Proposta para: {proposal.serviceRequestId}
+                      </h3>
+                      <p className="text-gray-300 text-sm mb-3">{proposal.message}</p>
+                      <div className="flex items-center gap-4 text-sm text-gray-400">
+                        <span className="flex items-center gap-1">
+                          <DollarSign className="h-4 w-4" />
+                          R$ {proposal.value}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Clock className="h-4 w-4" />
+                          {proposal.estimatedDuration}
+                        </span>
+                        <span className={`px-2 py-1 rounded-full text-xs ${getStatusColor(proposal.status)}`}>
+                          {getStatusText(proposal.status)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Bottom Navigation */}
@@ -267,4 +450,3 @@ export default function ProfessionalJobsPage() {
     </div>
   );
 }
-

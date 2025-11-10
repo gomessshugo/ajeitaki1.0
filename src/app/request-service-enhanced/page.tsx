@@ -135,6 +135,37 @@ export default function EnhancedRequestService() {
     }
   };
 
+  // 🔥 FUNÇÃO PARA UPLOAD DE IMAGENS
+  const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files;
+    if (!files) return;
+
+    Array.from(files).forEach(file => {
+      if (file.size > 5 * 1024 * 1024) {
+        toast.error('Arquivo muito grande. Máximo 5MB por imagem.');
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const result = e.target?.result as string;
+        setFormData(prev => ({
+          ...prev,
+          images: [...prev.images, result]
+        }));
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  // 🔥 FUNÇÃO PARA REMOVER IMAGEM
+  const removeImage = (index: number) => {
+    setFormData(prev => ({
+      ...prev,
+      images: prev.images.filter((_, i) => i !== index)
+    }));
+  };
+
   const handleSubmit = async () => {
     if (!user) {
       error('Não autorizado', 'Você precisa estar logado para solicitar serviços');
@@ -333,17 +364,44 @@ export default function EnhancedRequestService() {
 
         <div>
           <label className="block text-white font-medium mb-3">Fotos (Opcional)</label>
-          <div className="border-2 border-dashed border-gray-600 rounded-xl p-8 text-center hover:border-gray-500 transition-colors">
+          <div 
+            className="border-2 border-dashed border-gray-600 rounded-xl p-8 text-center hover:border-gray-500 transition-colors cursor-pointer"
+            onClick={() => document.getElementById('image-upload')?.click()}
+          >
             <Upload className="h-12 w-12 text-gray-400 mx-auto mb-3" />
             <p className="text-gray-400 mb-2">Clique para adicionar fotos ou arraste aqui</p>
             <p className="text-gray-500 text-sm">PNG, JPG até 5MB cada</p>
             <input
+              id="image-upload"
               type="file"
               multiple
               accept="image/*"
               className="hidden"
+              onChange={handleImageUpload}
             />
           </div>
+          
+          {/* Mostrar imagens selecionadas */}
+          {formData.images.length > 0 && (
+            <div className="mt-4 grid grid-cols-2 md:grid-cols-3 gap-4">
+              {formData.images.map((image, index) => (
+                <div key={index} className="relative">
+                  <img 
+                    src={image} 
+                    alt={`Upload ${index + 1}`}
+                    className="w-full h-24 object-cover rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeImage(index)}
+                    className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-6 h-6 flex items-center justify-center text-xs hover:bg-red-600"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </motion.div>

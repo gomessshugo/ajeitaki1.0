@@ -21,7 +21,13 @@ export default function LoginPage() {
 
     useEffect(() => {
         if (!authLoading && user) {
-            router.push('/cliente');
+            // No Capacitor, usar window.location.href é mais confiável
+            if (typeof window !== 'undefined' && (window as any).Capacitor?.isNativePlatform()) {
+                console.log('📱 Redirecionando para dashboard (Capacitor)...');
+                window.location.href = '/cliente';
+            } else {
+                router.push('/cliente');
+            }
         }
     }, [user, authLoading, router]);
 
@@ -31,10 +37,61 @@ export default function LoginPage() {
         setIsLoading(true);
         
         try {
-            await signInWithEmailAndPassword(auth, email, password);
-        } catch (err) {
-            setError("Email ou senha inválidos. Tente novamente.");
+            console.log('🔐 Tentando fazer login com:', email);
+            console.log('🔐 Auth object:', auth ? '✅ Existe' : '❌ Não existe');
+            console.log('🔐 Auth app:', auth?.app?.name || 'N/A');
+            
+            console.log('⏳ Aguardando resposta do Firebase...');
+            const result = await signInWithEmailAndPassword(auth, email, password);
+            
+            console.log('✅ Login bem-sucedido:', result.user.uid);
+            console.log('✅ User email:', result.user.email);
+            
+            // Redirecionar após login bem-sucedido
+            // No Capacitor, usar window.location.href é mais confiável
+            if (typeof window !== 'undefined' && (window as any).Capacitor?.isNativePlatform()) {
+                console.log('📱 Redirecionando para dashboard após login (Capacitor)...');
+                setTimeout(() => {
+                    window.location.href = '/cliente';
+                }, 500);
+            } else {
+                // No web, o useEffect vai redirecionar automaticamente
+                console.log('🌐 Login bem-sucedido, aguardando redirecionamento...');
+            }
+        } catch (err: any) {
+            console.error('❌ Erro no login:', err);
+            console.error('❌ Tipo do erro:', typeof err);
+            console.error('❌ Código do erro:', err.code);
+            console.error('❌ Mensagem do erro:', err.message);
+            console.error('❌ Stack do erro:', err.stack);
+            
+            // Mensagens de erro mais específicas
+            let errorMessage = "Email ou senha inválidos. Tente novamente.";
+            
+            if (err.code === 'auth/invalid-email') {
+                errorMessage = "Email inválido. Verifique o formato.";
+            } else if (err.code === 'auth/user-disabled') {
+                errorMessage = "Esta conta foi desabilitada.";
+            } else if (err.code === 'auth/user-not-found') {
+                errorMessage = "Usuário não encontrado. Verifique o email.";
+            } else if (err.code === 'auth/wrong-password') {
+                errorMessage = "Senha incorreta. Tente novamente.";
+            } else if (err.code === 'auth/network-request-failed') {
+                errorMessage = "Erro de conexão. Verifique sua internet.";
+            } else if (err.code === 'auth/invalid-credential') {
+                errorMessage = "Credenciais inválidas. Verifique email e senha.";
+            } else if (err.code === 'auth/api-key-not-valid') {
+                errorMessage = "Erro de configuração do Firebase. API Key inválida.";
+            } else if (err.message?.includes('Timeout')) {
+                errorMessage = "Login demorou muito. Verifique sua conexão.";
+            } else if (err.message) {
+                errorMessage = err.message;
+            }
+            
+            console.error('❌ Mensagem de erro final:', errorMessage);
+            setError(errorMessage);
         } finally {
+            console.log('🏁 Finalizando processo de login...');
             setIsLoading(false);
         }
     };

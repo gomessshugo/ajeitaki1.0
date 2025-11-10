@@ -62,52 +62,10 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Interceptar requests
+// Interceptar requests - DESABILITADO TEMPORARIAMENTE
 self.addEventListener('fetch', (event) => {
-  const { request } = event;
-  const url = new URL(request.url);
-
-  // Ignorar requests que não são GET
-  if (request.method !== 'GET') {
-    return;
-  }
-
-  // Ignorar requests para APIs externas que não queremos cachear
-  if (url.origin !== self.location.origin && !shouldCacheDynamic(request.url)) {
-    return;
-  }
-
-  event.respondWith(
-    caches.match(request)
-      .then((cachedResponse) => {
-        // Se encontrou no cache, retornar
-        if (cachedResponse) {
-          // Para recursos estáticos, usar cache first
-          if (STATIC_ASSETS.some(asset => request.url.includes(asset))) {
-            return cachedResponse;
-          }
-          
-          // Para recursos dinâmicos, usar stale-while-revalidate
-          fetchAndCache(request);
-          return cachedResponse;
-        }
-
-        // Se não encontrou no cache, buscar na rede
-        return fetchAndCache(request);
-      })
-      .catch(() => {
-        // Se falhou, tentar servir página offline para navegação
-        if (request.destination === 'document') {
-          return caches.match('/offline.html');
-        }
-        
-        // Para outros recursos, retornar erro
-        return new Response('Recurso não disponível offline', {
-          status: 503,
-          statusText: 'Service Unavailable'
-        });
-      })
-  );
+  // DESABILITAR INTERCEPTAÇÃO PARA DESENVOLVIMENTO
+  return;
 });
 
 // Função para buscar e cachear recursos

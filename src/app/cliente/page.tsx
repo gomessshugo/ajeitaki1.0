@@ -8,13 +8,28 @@ import { useRouter } from 'next/navigation';
 import {
   BarChart3, Users, DollarSign, Clock, TrendingUp,
   Bell, MessageSquare, Star, MapPin, Calendar,
-  Briefcase, CheckCircle, AlertCircle, Home, Settings, LogOut,
+  Briefcase, CheckCircle, AlertCircle, Home, Settings, LogOut, LogIn,
   Plus, Search, Filter, Eye, Phone, Mail, MapPin as MapPinIcon,
   Zap, Target, Award, ArrowRight, Heart, User, FileText, ChevronRight,
-  Moon, Sun
+  Moon, Sun, X, ThumbsUp, ThumbsDown
 } from 'lucide-react';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
+
+// 🔥 IMPORTAR NOVOS SERVICES
+import { 
+  ServiceRequest,
+  listenToUserServiceRequests,
+  createServiceRequest
+} from '@/services/serviceRequests';
+import { 
+  Proposal, 
+  listenToServiceProposals,
+  acceptProposal,
+  rejectProposal
+} from '@/services/proposals';
+import { listenToUnreadCount } from '@/services/notifications';
+import { createChat } from '@/services/chat';
 
 const fadeInVariants = {
   hidden: { opacity: 0, y: 10 },
@@ -22,24 +37,289 @@ const fadeInVariants = {
 };
 
 export default function ClienteDashboard() {
-  const { user } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const [loading, setLoading] = useState(true);
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<'overview' | 'services' | 'history'>('overview');
+  
+  // 🔥 STATES PARA INTEGRAÇÃO
+  const [myServiceRequests, setMyServiceRequests] = useState<ServiceRequest[]>([]);
+  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [showProposalModal, setShowProposalModal] = useState(false);
+  const [selectedProposal, setSelectedProposal] = useState<Proposal | null>(null);
+  const [processingProposal, setProcessingProposal] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState<'Todos' | 'Abertos' | 'Em Andamento' | 'Concluídos'>('Todos');
 
-  useEffect(() => {
-    if (user) {
-      setLoading(false);
+
+  // 🔥 FUNÇÃO AUXILIAR PARA FORMATAR BUDGET
+  const formatBudget = (budget: any): string => {
+    if (!budget) return 'R$ 0,00';
+    if (typeof budget === 'number') {
+      return `R$ ${budget.toFixed(2).replace('.', ',')}`;
     }
+    if (typeof budget === 'object' && budget.min !== undefined && budget.max !== undefined) {
+      return `R$ ${budget.min.toFixed(2).replace('.', ',')} - R$ ${budget.max.toFixed(2).replace('.', ',')}`;
+    }
+    return 'R$ 0,00';
+  };
+
+  // 🔥 FUNÇÃO AUXILIAR PARA FORMATAR URGENCY
+  const formatUrgency = (request: any): string => {
+    if (request.scheduling?.urgency) {
+      const urgency = request.scheduling.urgency;
+      const labels: Record<string, string> = {
+        low: 'Baixa',
+        baixa: 'Baixa',
+        medium: 'Média',
+        media: 'Média',
+        normal: 'Normal',
+        high: 'Alta',
+        alta: 'Alta',
+        urgent: 'Urgente',
+        urgente: 'Urgente'
+      };
+      return labels[urgency] || urgency;
+    }
+    if (request.urgency) {
+      const labels: Record<string, string> = {
+        low: 'Baixa',
+        baixa: 'Baixa',
+        medium: 'Média',
+        media: 'Média',
+        normal: 'Normal',
+        high: 'Alta',
+        alta: 'Alta',
+        urgent: 'Urgente',
+        urgente: 'Urgente'
+      };
+      return labels[request.urgency] || request.urgency;
+    }
+    return 'Normal';
+  };
+
+  // 🔥 FUNÇÃO AUXILIAR PARA FORMATAR DATA
+  const formatDate = (date: any): string => {
+    if (!date) return 'N/A';
+    if (date.toDate) {
+      return date.toDate().toLocaleDateString('pt-BR');
+    }
+    if (date instanceof Date) {
+      return date.toLocaleDateString('pt-BR');
+    }
+    if (typeof date === 'string' || typeof date === 'number') {
+      return new Date(date).toLocaleDateString('pt-BR');
+    }
+    return 'N/A';
+  };
+
+  // 🔥 OUVIR MEUS PEDIDOS EM TEMPO REAL
+  useEffect(() => {
+    if (!user) {
+      console.log('❌ Usuário não autenticado');
+      return;
+    }
+
+    console.log('🔥 Iniciando listener de pedidos do cliente para UID:', user.uid);
+
+    const unsubscribeRequests = listenToUserServiceRequests(
+      user.uid,
+      (requests) => {
+        console.log('📥 Meus pedidos recebidos:', requests.length);
+        // Processar e formatar os dados
+        const processedRequests = requests.map(request => ({
+          ...request,
+          // Garantir que createdAt seja processado corretamente
+          createdAt: request.createdAt?.toDate ? request.createdAt.toDate() : 
+                     (request.createdAt instanceof Date ? request.createdAt : 
+                      (request.createdAt ? new Date(request.createdAt) : new Date()))
+        }));
+        setMyServiceRequests(processedRequests);
+      }
+    );
+
+    return () => {
+      console.log('🛑 Removendo listener de pedidos');
+      unsubscribeRequests();
+    };
   }, [user]);
 
-  if (loading) {
+  // 🔥 OUVIR PROPOSTAS DOS MEUS PEDIDOS EM TEMPO REAL
+  useEffect(() => {
+    if (!user || myServiceRequests.length === 0) return;
+
+    console.log('🔥 Iniciando listener de propostas');
+
+    // Ouvir propostas de todos os meus pedidos
+    const unsubscribes = myServiceRequests.map(request => 
+      listenToServiceProposals(request.id, (proposals) => {
+        console.log('📥 Propostas recebidas para pedido', request.id, ':', proposals.length);
+        setProposals(prev => {
+          // Remover propostas antigas deste pedido
+          const filtered = prev.filter(p => p.serviceRequestId !== request.id);
+          // Adicionar novas propostas
+          return [...filtered, ...proposals];
+        });
+      })
+    );
+
+    return () => {
+      console.log('🛑 Removendo listeners de propostas');
+      unsubscribes.forEach(unsubscribe => unsubscribe());
+    };
+  }, [user, myServiceRequests]);
+
+  // 🔥 OUVIR NOTIFICAÇÕES EM TEMPO REAL
+  useEffect(() => {
+    if (!user) return;
+
+    console.log('🔥 Iniciando listener de notificações');
+
+    const unsubscribeNotifications = listenToUnreadCount(
+      user.uid,
+      (count) => {
+        console.log('🔔 Notificações não lidas:', count);
+        setUnreadNotifications(count);
+      }
+    );
+
+    // 🔥 CRIAR NOTIFICAÇÃO DE BOAS-VINDAS (apenas uma vez)
+    const createWelcomeNotification = async () => {
+      try {
+        // Verificar se já existe notificação de boas-vindas
+        const { getUserNotifications } = await import('@/services/notifications');
+        const existingNotifications = await getUserNotifications(user.uid, 10);
+        const hasWelcomeNotification = existingNotifications.some(
+          n => n.title.includes('Bem-vindo') || n.type === 'system_update'
+        );
+
+        if (hasWelcomeNotification) {
+          console.log('✅ Notificação de boas-vindas já existe');
+          return;
+        }
+
+        // Criar notificação de boas-vindas
+        const { createNotification } = await import('@/services/notifications');
+        await createNotification({
+          userId: user.uid,
+          userType: 'client', // ✅ Adicionado userType
+          type: 'system_update', // ✅ Tipo válido
+          title: 'Bem-vindo ao AjeitaKi! 🎉',
+          message: 'Seu perfil foi criado com sucesso. Agora você pode solicitar serviços e encontrar profissionais qualificados.',
+          priority: 'medium'
+        });
+
+        console.log('✅ Notificação de boas-vindas criada');
+      } catch (error) {
+        console.error('❌ Erro ao criar notificação:', error);
+      }
+    };
+
+    // Criar notificação apenas uma vez
+    createWelcomeNotification();
+
+    return () => {
+      console.log('🛑 Removendo listener de notificações');
+      unsubscribeNotifications();
+    };
+  }, [user]);
+
+  // 🔥 FUNÇÃO PARA ABRIR MODAL DE PROPOSTA
+  const openProposalModal = (proposal: Proposal) => {
+    setSelectedProposal(proposal);
+    setShowProposalModal(true);
+  };
+
+  // 🔥 FUNÇÃO PARA ACEITAR PROPOSTA
+  const handleAcceptProposal = async () => {
+    if (!user || !selectedProposal) return;
+
+    setProcessingProposal(true);
+    try {
+      // 🔥 VERIFICAR SALDO ANTES DE ACEITAR
+      const { walletService } = await import('@/services/wallet');
+      const wallet = await walletService.getWallet(user.uid);
+      const proposalAmount = selectedProposal.value || selectedProposal.price || 0;
+
+      if (wallet.balance < proposalAmount) {
+        alert(`Saldo insuficiente! Você precisa de R$ ${proposalAmount.toFixed(2)} mas tem apenas R$ ${wallet.balance.toFixed(2)}. Adicione fundos à sua carteira.`);
+        setProcessingProposal(false);
+        router.push('/carteira');
+        return;
+      }
+
+      // 🔥 ACEITAR PROPOSTA (já cria e processa o pagamento automaticamente)
+      await acceptProposal(selectedProposal.id);
+      console.log('✅ Proposta aceita e pagamento processado automaticamente');
+
+      // Criar chat automaticamente
+      const chatId = await createChat({
+        serviceRequestId: selectedProposal.serviceRequestId,
+        clientId: user.uid,
+        clientName: user.displayName || 'Cliente',
+        professionalId: selectedProposal.professionalId,
+        professionalName: selectedProposal.professionalName
+      });
+
+      console.log('✅ Proposta aceita e chat criado:', chatId);
+      
+      // Fechar modal
+      setShowProposalModal(false);
+      setSelectedProposal(null);
+      
+      // Redirecionar para o chat
+      router.push(`/chat/${chatId}`);
+      
+    } catch (error: any) {
+      console.error('❌ Erro ao aceitar proposta:', error);
+      alert(error.message || 'Erro ao aceitar proposta. Tente novamente.');
+    } finally {
+      setProcessingProposal(false);
+    }
+  };
+
+  // 🔥 FUNÇÃO PARA REJEITAR PROPOSTA
+  const handleRejectProposal = async () => {
+    if (!selectedProposal) return;
+
+    setProcessingProposal(true);
+    try {
+      await rejectProposal(selectedProposal.id);
+      
+      console.log('✅ Proposta rejeitada');
+      
+      // Fechar modal
+      setShowProposalModal(false);
+      setSelectedProposal(null);
+      
+    } catch (error) {
+      console.error('❌ Erro ao rejeitar proposta:', error);
+      alert('Erro ao rejeitar proposta. Tente novamente.');
+    } finally {
+      setProcessingProposal(false);
+    }
+  };
+
+
+  // Se não há usuário autenticado, mostrar mensagem
+  if (!user) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-neutral-black via-gray-900 to-neutral-black flex items-center justify-center">
-        <div className="flex flex-col items-center space-y-4">
-          <div className="animate-spin w-12 h-12 border-4 border-[var(--primary-orange)] border-t-transparent rounded-full"></div>
-          <p className="text-white">Carregando...</p>
+        <div className="text-center space-y-6">
+          <div className="w-20 h-20 bg-[var(--primary-orange)]/20 rounded-full flex items-center justify-center mx-auto">
+            <User className="h-10 w-10 text-[var(--primary-orange)]" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-bold text-white mb-2">Acesso Restrito</h1>
+            <p className="text-gray-400 mb-6">Você precisa fazer login para acessar esta área</p>
+            <Link
+              href="/auth/login"
+              className="inline-flex items-center px-6 py-3 bg-gradient-to-r from-[var(--primary-orange)] to-orange-600 text-white font-bold rounded-xl hover:shadow-lg transition-all"
+            >
+              <LogIn className="h-5 w-5 mr-2" />
+              Fazer Login
+            </Link>
+          </div>
         </div>
       </div>
     );
@@ -168,7 +448,7 @@ export default function ClienteDashboard() {
                       <div className="p-3 bg-[var(--primary-orange)]/20 rounded-lg group-hover:bg-[var(--primary-orange)]/30 transition-colors">
                         <Briefcase className="h-5 w-5 text-[var(--primary-orange)]" />
                       </div>
-                      <span className="text-2xl font-black text-white">0</span>
+                      <span className="text-2xl font-black text-white">{myServiceRequests.length}</span>
                     </div>
                     <h3 className="text-white/90 font-semibold text-sm">Serviços Solicitados</h3>
                     <p className="text-gray-500 text-xs mt-1">Total acumulado</p>
@@ -179,7 +459,7 @@ export default function ClienteDashboard() {
                       <div className="p-3 bg-[var(--primary-orange)]/20 rounded-lg group-hover:bg-[var(--primary-orange)]/30 transition-colors">
                         <Clock className="h-5 w-5 text-[var(--primary-orange)]" />
                       </div>
-                      <span className="text-2xl font-black text-white">0</span>
+                      <span className="text-2xl font-black text-white">{myServiceRequests.filter(r => r.status === 'accepted').length}</span>
                     </div>
                     <h3 className="text-white/90 font-semibold text-sm">Em Andamento</h3>
                     <p className="text-gray-500 text-xs mt-1">Serviços ativos</p>
@@ -190,7 +470,7 @@ export default function ClienteDashboard() {
                       <div className="p-3 bg-[var(--primary-orange)]/20 rounded-lg group-hover:bg-[var(--primary-orange)]/30 transition-colors">
                         <CheckCircle className="h-5 w-5 text-[var(--primary-orange)]" />
                       </div>
-                      <span className="text-2xl font-black text-white">0</span>
+                      <span className="text-2xl font-black text-white">{myServiceRequests.filter(r => r.status === 'completed').length}</span>
                     </div>
                     <h3 className="text-white/90 font-semibold text-sm">Concluídos</h3>
                     <p className="text-gray-500 text-xs mt-1">Finalizados</p>
@@ -201,7 +481,16 @@ export default function ClienteDashboard() {
                       <div className="p-3 bg-[var(--primary-orange)]/20 rounded-lg group-hover:bg-[var(--primary-orange)]/30 transition-colors">
                         <DollarSign className="h-5 w-5 text-[var(--primary-orange)]" />
                       </div>
-                      <span className="text-lg font-black text-white">R$ 0</span>
+                      <span className="text-lg font-black text-white">
+                        {(() => {
+                          const total = myServiceRequests.reduce((sum, r) => {
+                            if (typeof r.budget === 'number') return sum + r.budget;
+                            if (r.budget && typeof r.budget === 'object' && r.budget.max) return sum + r.budget.max;
+                            return sum;
+                          }, 0);
+                          return `R$ ${total.toFixed(0)}`;
+                        })()}
+                      </span>
                     </div>
                     <h3 className="text-white/90 font-semibold text-sm">Total Investido</h3>
                     <p className="text-gray-500 text-xs mt-1">Gasto total</p>
@@ -265,21 +554,100 @@ export default function ClienteDashboard() {
                       <FileText className="h-5 w-5 text-[var(--primary-orange)]" />
                       Atividade Recente
                     </h3>
-                    <div className="text-center py-8">
-                      <FileText className="h-12 w-12 text-gray-600 mx-auto mb-3" />
-                      <p className="text-gray-400">Nenhuma atividade ainda</p>
-                    </div>
+                    {myServiceRequests.length === 0 ? (
+                      <div className="text-center py-8">
+                        <FileText className="h-12 w-12 text-gray-600 mx-auto mb-3" />
+                        <p className="text-gray-400">Nenhuma atividade ainda</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {myServiceRequests.slice(0, 3).map((request) => (
+                          <div key={request.id} className="bg-neutral-black/50 border border-[var(--primary-orange)]/20 rounded-lg p-3">
+                            <div className="flex items-center justify-between mb-2">
+                              <h4 className="font-semibold text-white text-sm">{request.title}</h4>
+                              <span className={`px-2 py-1 rounded-full text-xs ${
+                                request.status === 'open' ? 'bg-green-500/20 text-green-400' :
+                                request.status === 'accepted' ? 'bg-blue-500/20 text-blue-400' :
+                                'bg-gray-500/20 text-gray-400'
+                              }`}>
+                                {request.status === 'open' ? 'Aberto' :
+                                 request.status === 'accepted' ? 'Aceito' : request.status}
+                              </span>
+                            </div>
+                            <p className="text-gray-400 text-xs mb-2">
+                              {request.description ? (request.description.length > 60 ? request.description.substring(0, 60) + '...' : request.description) : 'Sem descrição'}
+                            </p>
+                            <div className="flex items-center justify-between text-xs text-gray-500">
+                              <span>💰 {formatBudget(request.budget)}</span>
+                              <span>⏰ {formatUrgency(request)}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {myServiceRequests.length > 3 && (
+                          <div className="text-center pt-2">
+                            <Link 
+                              href="/pedidos" 
+                              className="text-[var(--primary-orange)] text-sm hover:text-orange-400 transition-colors"
+                            >
+                              Ver todos os pedidos ({myServiceRequests.length})
+                            </Link>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-2xl p-6">
                     <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
-                      <Bell className="h-5 w-5 text-[var(--primary-orange)]" />
+                      <div className="relative">
+                        <Bell className="h-5 w-5 text-[var(--primary-orange)]" />
+                        {unreadNotifications > 0 && (
+                          <div className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 rounded-full flex items-center justify-center">
+                            <span className="text-xs font-bold text-white">{unreadNotifications > 9 ? '9+' : unreadNotifications}</span>
+                          </div>
+                        )}
+                      </div>
                       Notificações
                     </h3>
-                    <div className="text-center py-8">
-                      <Bell className="h-12 w-12 text-gray-600 mx-auto mb-3" />
-                      <p className="text-gray-400">Sem notificações</p>
-                    </div>
+                    {proposals.length === 0 && unreadNotifications === 0 ? (
+                      <div className="text-center py-8">
+                        <Bell className="h-12 w-12 text-gray-600 mx-auto mb-3" />
+                        <p className="text-gray-400">Sem notificações</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {proposals.slice(0, 3).map((proposal) => (
+                          <div key={proposal.id} className="bg-neutral-black/50 border border-[var(--primary-orange)]/20 rounded-lg p-3">
+                            <div className="flex items-center gap-2 mb-2">
+                              <div className="w-6 h-6 bg-[var(--primary-orange)]/20 rounded-full flex items-center justify-center">
+                                <User className="h-3 w-3 text-[var(--primary-orange)]" />
+                              </div>
+                              <h4 className="font-semibold text-white text-sm">Nova Proposta</h4>
+                              <span className="text-green-400 text-xs font-bold">R$ {proposal.value}</span>
+                            </div>
+                            <p className="text-gray-400 text-xs mb-2">{proposal.professionalName} enviou uma proposta</p>
+                            <div className="flex items-center justify-between text-xs text-gray-500">
+                              <span>⏱️ {proposal.estimatedDuration}</span>
+                              <span className={`px-2 py-1 rounded-full text-xs ${
+                                proposal.status === 'pending' ? 'bg-yellow-500/20 text-yellow-400' : 'bg-green-500/20 text-green-400'
+                              }`}>
+                                {proposal.status === 'pending' ? 'Pendente' : 'Aceita'}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                        {proposals.length > 3 && (
+                          <div className="text-center pt-2">
+                            <Link 
+                              href="/pedidos" 
+                              className="text-[var(--primary-orange)] text-sm hover:text-orange-400 transition-colors"
+                            >
+                              Ver todas as propostas ({proposals.length})
+                            </Link>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               </motion.div>
@@ -292,21 +660,122 @@ export default function ClienteDashboard() {
                 variants={fadeInVariants}
                 initial="hidden"
                 animate="visible"
-                className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-2xl p-6"
+                className="space-y-6"
               >
-                <h2 className="text-xl font-bold text-white mb-6">Seus Serviços</h2>
-                <div className="text-center py-12">
-                  <Briefcase className="h-16 w-16 text-gray-600 mx-auto mb-4" />
-                  <h3 className="text-lg font-bold text-white mb-2">Nenhum serviço solicitado</h3>
-                  <p className="text-gray-400 mb-6">Comece a solicitar serviços agora</p>
-                  <Link
-                    href="/request-service"
-                    className="inline-flex items-center px-6 py-3 bg-gradient-to-r from-[var(--primary-orange)] to-orange-600 text-white font-bold rounded-xl hover:shadow-lg transition-all"
-                  >
-                    <Plus className="h-5 w-5 mr-2" />
-                    Solicitar Serviço
-                  </Link>
+                {/* 🔥 MEUS PEDIDOS */}
+                <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-2xl p-6">
+                  <h2 className="text-xl font-bold text-white mb-6 flex items-center gap-2">
+                    <Briefcase className="h-6 w-6 text-[var(--primary-orange)]" />
+                    Meus Pedidos
+                  </h2>
+                  
+                  {myServiceRequests.length === 0 ? (
+                    <div className="text-center py-12">
+                      <Briefcase className="h-16 w-16 text-gray-600 mx-auto mb-4" />
+                      <h3 className="text-lg font-bold text-white mb-2">Nenhum pedido solicitado</h3>
+                      <p className="text-gray-400 mb-6">Comece a solicitar serviços agora</p>
+                      <Link
+                        href="/request-service"
+                        className="inline-flex items-center px-6 py-3 bg-gradient-to-r from-[var(--primary-orange)] to-orange-600 text-white font-bold rounded-xl hover:shadow-lg transition-all"
+                      >
+                        <Plus className="h-5 w-5 mr-2" />
+                        Solicitar Serviço
+                      </Link>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {myServiceRequests.map((request) => (
+                        <Link
+                          key={request.id}
+                          href={`/pedidos/${request.id}`}
+                          className="block bg-neutral-black/50 border border-[var(--primary-orange)]/20 rounded-xl p-4 hover:border-[var(--primary-orange)]/50 transition-all"
+                        >
+                          <div className="flex items-start justify-between">
+                            <div className="flex-1">
+                              <h3 className="font-bold text-white mb-2">{request.title}</h3>
+                              <p className="text-gray-300 text-sm mb-3 line-clamp-2">{request.description}</p>
+                              <div className="flex items-center gap-4 text-sm text-gray-400 flex-wrap">
+                                <span>💰 {formatBudget(request.budget)}</span>
+                                <span>⏰ {formatUrgency(request)}</span>
+                                <span>📅 {formatDate(request.createdAt)}</span>
+                                <span className={`px-2 py-1 rounded-full text-xs ${
+                                  request.status === 'open' ? 'bg-green-500/20 text-green-400' :
+                                  request.status === 'accepted' ? 'bg-blue-500/20 text-blue-400' :
+                                  request.status === 'completed' ? 'bg-purple-500/20 text-purple-400' :
+                                  'bg-gray-500/20 text-gray-400'
+                                }`}>
+                                  {request.status === 'open' ? 'Aberto' :
+                                   request.status === 'accepted' ? 'Em Andamento' :
+                                   request.status === 'completed' ? 'Concluído' : request.status}
+                                </span>
+                                {proposals.filter(p => p.serviceRequestId === request.id).length > 0 && (
+                                  <span className="px-2 py-1 rounded-full text-xs bg-[var(--primary-orange)]/20 text-[var(--primary-orange)]">
+                                    {proposals.filter(p => p.serviceRequestId === request.id).length} proposta(s)
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <Eye className="h-5 w-5 text-[var(--primary-orange)] ml-4 flex-shrink-0" />
+                          </div>
+                        </Link>
+                      ))}
+                    </div>
+                  )}
                 </div>
+
+                {/* 🔥 PROPOSTAS RECEBIDAS */}
+                {proposals.length > 0 && (
+                  <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-2xl p-6">
+                    <h2 className="text-xl font-bold text-white mb-6 flex items-center gap-2">
+                      <MessageSquare className="h-6 w-6 text-[var(--primary-orange)]" />
+                      Propostas Recebidas ({proposals.length})
+                    </h2>
+                    
+                    <div className="space-y-4">
+                      {proposals.map((proposal) => (
+                        <div key={proposal.id} className="bg-neutral-black/50 border border-[var(--primary-orange)]/20 rounded-xl p-4">
+                          <div className="flex items-start justify-between">
+                            <div className="flex-1">
+                              <div className="flex items-center gap-3 mb-2">
+                                <div className="w-10 h-10 bg-[var(--primary-orange)]/20 rounded-full flex items-center justify-center">
+                                  <User className="h-5 w-5 text-[var(--primary-orange)]" />
+                                </div>
+                                <div>
+                                  <h3 className="font-bold text-white">{proposal.professionalName}</h3>
+                                  <p className="text-gray-400 text-sm">Profissional</p>
+                                </div>
+                              </div>
+                              <p className="text-gray-300 text-sm mb-3">{proposal.message}</p>
+                              <div className="flex items-center gap-4 text-sm text-gray-400 mb-4">
+                                <span className="text-green-400 font-bold">💰 R$ {proposal.value}</span>
+                                <span>⏱️ {proposal.estimatedDuration}</span>
+                                <span className={`px-2 py-1 rounded-full text-xs ${
+                                  proposal.status === 'pending' ? 'bg-yellow-500/20 text-yellow-400' :
+                                  proposal.status === 'accepted' ? 'bg-green-500/20 text-green-400' :
+                                  'bg-red-500/20 text-red-400'
+                                }`}>
+                                  {proposal.status === 'pending' ? 'Pendente' :
+                                   proposal.status === 'accepted' ? 'Aceita' : 'Rejeitada'}
+                                </span>
+                              </div>
+                              {proposal.status === 'pending' && (
+                                <div className="flex gap-3">
+                                  <button
+                                    onClick={() => openProposalModal(proposal)}
+                                    className="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg font-medium transition-colors flex items-center gap-2"
+                                  >
+                                    <ThumbsUp className="h-4 w-4" />
+                                    Ver Detalhes
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </motion.div>
             )}
 
@@ -317,19 +786,178 @@ export default function ClienteDashboard() {
                 variants={fadeInVariants}
                 initial="hidden"
                 animate="visible"
-                className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-2xl p-6"
+                className="space-y-6"
               >
-                <h2 className="text-xl font-bold text-white mb-6">Histórico</h2>
-                <div className="text-center py-12">
-                  <Calendar className="h-16 w-16 text-gray-600 mx-auto mb-4" />
-                  <h3 className="text-lg font-bold text-white mb-2">Nenhuma atividade registrada</h3>
-                  <p className="text-gray-400">Seu histórico aparecerá aqui</p>
+                <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-2xl p-6">
+                  <h2 className="text-xl font-bold text-white mb-6 flex items-center gap-2">
+                    <Calendar className="h-6 w-6 text-[var(--primary-orange)]" />
+                    Histórico de Serviços
+                  </h2>
+                  
+                  {myServiceRequests.length === 0 ? (
+                    <div className="text-center py-12">
+                      <Calendar className="h-16 w-16 text-gray-600 mx-auto mb-4" />
+                      <h3 className="text-lg font-bold text-white mb-2">Nenhuma atividade registrada</h3>
+                      <p className="text-gray-400">Seu histórico aparecerá aqui</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {/* Filtros */}
+                      <div className="flex flex-wrap gap-2 mb-6">
+                        {(['Todos', 'Abertos', 'Em Andamento', 'Concluídos'] as const).map((filter) => (
+                          <button
+                            key={filter}
+                            onClick={() => setHistoryFilter(filter)}
+                            className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                              historyFilter === filter
+                                ? 'bg-[var(--primary-orange)] text-white'
+                                : 'bg-neutral-black/50 text-gray-400 hover:text-white hover:bg-neutral-black/80'
+                            }`}
+                          >
+                            {filter}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Lista de Serviços */}
+                      <div className="space-y-4">
+                        {myServiceRequests
+                          .filter((request) => {
+                            if (historyFilter === 'Todos') return true;
+                            if (historyFilter === 'Abertos') return request.status === 'open';
+                            if (historyFilter === 'Em Andamento') return request.status === 'accepted';
+                            if (historyFilter === 'Concluídos') return request.status === 'completed';
+                            return true;
+                          })
+                          .map((request) => (
+                          <Link
+                            key={request.id}
+                            href={`/pedidos/${request.id}`}
+                            className="block bg-neutral-black/50 border border-[var(--primary-orange)]/20 rounded-xl p-4 hover:border-[var(--primary-orange)]/50 transition-all"
+                          >
+                            <div className="flex items-start justify-between mb-3">
+                              <div className="flex-1">
+                                <h3 className="font-bold text-white mb-2">{request.title}</h3>
+                                <p className="text-gray-300 text-sm mb-3 line-clamp-2">{request.description}</p>
+                                <div className="flex items-center gap-4 text-sm text-gray-400 mb-3 flex-wrap">
+                                  <span>💰 {formatBudget(request.budget)}</span>
+                                  <span>⏰ {formatUrgency(request)}</span>
+                                  <span>📅 {formatDate(request.createdAt)}</span>
+                                </div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className={`px-3 py-1 rounded-full text-xs font-medium ${
+                                    request.status === 'open' ? 'bg-green-500/20 text-green-400' :
+                                    request.status === 'accepted' ? 'bg-blue-500/20 text-blue-400' :
+                                    request.status === 'completed' ? 'bg-purple-500/20 text-purple-400' :
+                                    'bg-gray-500/20 text-gray-400'
+                                  }`}>
+                                    {request.status === 'open' ? 'Aberto' :
+                                     request.status === 'accepted' ? 'Em Andamento' :
+                                     request.status === 'completed' ? 'Concluído' : request.status}
+                                  </span>
+                                  {proposals.filter(p => p.serviceRequestId === request.id).length > 0 && (
+                                    <span className="px-3 py-1 rounded-full text-xs font-medium bg-[var(--primary-orange)]/20 text-[var(--primary-orange)]">
+                                      {proposals.filter(p => p.serviceRequestId === request.id).length} proposta(s)
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <Eye className="h-5 w-5 text-[var(--primary-orange)] ml-4 flex-shrink-0" />
+                            </div>
+                          </Link>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </motion.div>
             )}
           </div>
         </motion.div>
       </div>
+
+      {/* 🔥 MODAL DE PROPOSTA */}
+      {showProposalModal && selectedProposal && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-neutral-black-light border border-[var(--primary-orange)]/30 rounded-2xl p-6 w-full max-w-md">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-xl font-bold text-white">Proposta Recebida</h3>
+              <button
+                onClick={() => setShowProposalModal(false)}
+                className="text-gray-400 hover:text-white"
+              >
+                <X className="h-6 w-6" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              {/* Informações do Profissional */}
+              <div className="bg-neutral-black/50 rounded-xl p-4">
+                <div className="flex items-center gap-3 mb-3">
+                  <div className="w-12 h-12 bg-[var(--primary-orange)]/20 rounded-full flex items-center justify-center">
+                    <User className="h-6 w-6 text-[var(--primary-orange)]" />
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-white">{selectedProposal.professionalName}</h4>
+                    <p className="text-gray-400 text-sm">Profissional</p>
+                  </div>
+                </div>
+                <p className="text-gray-300 text-sm">{selectedProposal.message}</p>
+              </div>
+
+              {/* Detalhes da Proposta */}
+              <div className="space-y-3">
+                <div className="flex justify-between items-center">
+                  <span className="text-gray-400">Valor:</span>
+                  <span className="text-green-400 font-bold text-lg">R$ {selectedProposal.value}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-gray-400">Duração:</span>
+                  <span className="text-white">{selectedProposal.estimatedDuration}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-gray-400">Status:</span>
+                  <span className="px-2 py-1 bg-yellow-500/20 text-yellow-400 rounded-full text-xs">
+                    Pendente
+                  </span>
+                </div>
+              </div>
+
+              {/* Botões */}
+              <div className="flex gap-3 pt-4">
+                <button
+                  onClick={handleRejectProposal}
+                  disabled={processingProposal}
+                  className="flex-1 px-4 py-3 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-medium transition-colors flex items-center justify-center gap-2"
+                >
+                  {processingProposal ? (
+                    <div className="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full" />
+                  ) : (
+                    <>
+                      <ThumbsDown className="h-4 w-4" />
+                      Rejeitar
+                    </>
+                  )}
+                </button>
+                <button
+                  onClick={handleAcceptProposal}
+                  disabled={processingProposal}
+                  className="flex-1 px-4 py-3 bg-gradient-to-r from-green-600 to-green-700 hover:from-green-700 hover:to-green-800 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-bold transition-all flex items-center justify-center gap-2"
+                >
+                  {processingProposal ? (
+                    <div className="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full" />
+                  ) : (
+                    <>
+                      <ThumbsUp className="h-4 w-4" />
+                      Aceitar
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

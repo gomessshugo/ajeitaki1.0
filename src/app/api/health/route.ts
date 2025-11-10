@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { healthMonitor } from '@/services/health';
 
+export const dynamic = 'force-static';
+export const revalidate = false;
+
 export async function GET() {
   try {
     const health = await healthMonitor.runAllChecks();

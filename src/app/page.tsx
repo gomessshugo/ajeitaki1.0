@@ -16,8 +16,34 @@ export default function LandingPage() {
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
 
   useEffect(() => {
-    // Removido redirecionamento automático para /dashboard
-    // Agora a página principal sempre mostra o conteúdo, mesmo com usuário logado
+    if (typeof window === 'undefined') {
+      return;
+    }
+
+    const isCapacitor = (window as any).Capacitor?.isNativePlatform();
+    const currentPath = window.location.pathname;
+
+    // Evitar redirecionamentos quando o componente for carregado via prefetch em outras rotas
+    if (isCapacitor && currentPath === '/') {
+      console.log('📱 Mobile detectado (Capacitor)');
+
+      const timer = setTimeout(() => {
+        if (!user) {
+          console.log('📱 Nenhum usuário logado - redirecionando para login...');
+          window.location.href = '/auth/login';
+        } else {
+          console.log('📱 Usuário logado - redirecionando para dashboard...');
+          window.location.href = '/cliente';
+        }
+      }, 100);
+
+      return () => clearTimeout(timer);
+    }
+
+    // Web: redirecionar usuários autenticados para o dashboard
+    if (!isLoading && user) {
+      router.push('/cliente');
+    }
   }, [user, isLoading, router]);
 
   if (isLoading) {

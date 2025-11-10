@@ -1,9 +1,131 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Allow read/write access to all users
-    match /{document=**} {
-      allow read, write: if true;
+
+    // Regra para Pedidos de Serviço
+    match /service_requests/{requestId} {
+      allow read: if request.auth != null;
+      // Permitir criação se o clientId ou client.id corresponder ao usuário autenticado
+      allow create: if request.auth != null && (
+        request.resource.data.clientId == request.auth.uid ||
+        request.resource.data.client.id == request.auth.uid
+      );
+      // Permitir atualização se o usuário for o cliente ou o profissional do pedido
+      allow update: if request.auth != null && (
+        request.auth.uid == resource.data.clientId ||
+        request.auth.uid == resource.data.client.id || 
+        (resource.data.professional != null && request.auth.uid == resource.data.professional.id)
+      );
+      allow delete: if false;
+
+      // Permissão para a subcoleção de propostas
+      match /proposals/{proposalId} {
+        allow create: if request.auth != null;
+        allow read: if request.auth != null && get(/databases/$(database)/documents/service_requests/$(requestId)).data.client.id == request.auth.uid;
+      }
     }
-  }
-}
+    
+    // Regra para Usuários (Clientes)
+    match /users/{userId} {
+      allow read: if request.auth != null;
+      allow update: if request.auth != null && request.auth.uid == userId;
+      allow create, delete: if false;
+    }
+
+    // Regra para Profissionais
+    match /professionals/{profId} {
+      allow read: if request.auth != null;
+      allow update: if request.auth != null && request.auth.uid == profId;
+      allow create, delete: if false;
+    }
+
+    // Regra para Chats e suas Mensagens
+    match /chats/{chatId} {
+      allow read, write: if request.auth != null && request.auth.uid in resource.data.participants;
+      match /messages/{messageId} {
+        allow read, write: if request.auth != null && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+      }
+    }
+
+    // Regra para Notificações
+    match /notifications/{notificationId} {
+      allow read: if request.auth != null && request.auth.uid == resource.data.userId;
+      allow create: if request.auth != null;
+      allow update: if request.auth != null && request.auth.uid == resource.data.userId;
+      allow delete: if false;
+    }
+
+    // Regra para Carteiras
+    match /wallets/{walletId} {
+      // Permitir leitura se o walletId corresponder ao userId OU se o documento existir e o userId corresponder
+      allow read: if request.auth != null && (
+        request.auth.uid == walletId ||
+        (resource.data != null && request.auth.uid == resource.data.userId)
+      );
+      // Permitir atualização se o walletId corresponder ao userId OU se o documento existir e o userId corresponder
+      allow update: if request.auth != null && (
+        request.auth.uid == walletId ||
+        (resource.data != null && request.auth.uid == resource.data.userId)
+      );
+      // Permitir criação se o walletId corresponder ao userId E o userId no documento corresponder
+      allow create: if request.auth != null && 
+        request.auth.uid == walletId &&
+        request.resource.data.userId == request.auth.uid;
+      allow delete: if false;
+    }
+
+    // Regra para Transações
+    match /transactions/{transactionId} {
+      allow read: if request.auth != null && (request.auth.uid == resource.data.userId || request.auth.uid == resource.data.recipientId);
+      allow create: if request.auth != null;
+      allow update, delete: if false;
+    }
+
+    // Regra para Propostas (coleção separada)
+    match /proposals/{proposalId} {
+      allow read: if request.auth != null;
+      // Permitir criação se o usuário for o profissional que está criando a proposta
+      allow create: if request.auth != null && request.resource.data.professionalId == request.auth.uid;
+      // Permitir atualização se o usuário for o profissional da proposta ou o cliente do pedido
+      allow update: if request.auth != null && (
+        request.auth.uid == resource.data.professionalId || 
+        // Verificar se o usuário é o cliente do pedido relacionado
+        (exists(/databases/$(database)/documents/service_requests/$(resource.data.serviceRequestId)) && 
+         get(/databases/$(database)/documents/service_requests/$(resource.data.serviceRequestId)).data.client.id == request.auth.uid)
+      );
+      allow delete: if false;
+    }
+
+        // Regra para Categorias (público)
+        match /categories/{categoryId} {
+          allow read: if true;
+          allow write: if false;
+        }
+
+        // Regra para Payment Intents
+        match /payment_intents/{paymentIntentId} {
+          // Permitir leitura se o usuário for o dono
+          allow read: if request.auth != null && request.auth.uid == resource.data.userId;
+          // Permitir criação se o userId corresponder ao usuário autenticado OU se for criado pelo servidor (sem auth)
+          // O servidor cria via API route, então precisa permitir criação sem auth também
+          allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+          // Permitir atualização se o usuário for o dono
+          allow update: if request.auth != null && request.auth.uid == resource.data.userId;
+          allow delete: if false;
+        }
+
+        // Regra para Reviews (Avaliações)
+        match /reviews/{reviewId} {
+          allow read: if true; // Público para leitura
+          allow create: if request.auth != null && request.resource.data.reviewer.id == request.auth.uid;
+          allow update, delete: if false; // Não permitir edição/exclusão
+        }
+
+        // Regra para FCM Tokens
+        match /fcm_tokens/{userId} {
+          allow read: if request.auth != null && request.auth.uid == userId;
+          allow create, update: if request.auth != null && request.auth.uid == userId;
+          allow delete: if request.auth != null && request.auth.uid == userId;
+        }
+      }
+    }

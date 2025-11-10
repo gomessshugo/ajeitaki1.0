@@ -2,46 +2,75 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { chatsService, realtimeService } from '@/services/firebase';
-import { Chat, ChatMessage } from '@/types/firebase';
+import { useParams, useRouter } from 'next/navigation';
+import { storage } from '@/lib/firebase';
+import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+
+// Para export estático (mobile)
+export const dynamic = 'force-dynamic';
+export const dynamicParams = true;
 import {
   Send, Phone, Video, Paperclip, Image, Smile,
   MoreVertical, Archive, Star, AlertCircle, 
-  Check, CheckCheck, Mic, Camera, Plus
+  Check, CheckCheck, Mic, Camera, Plus, ArrowLeft, User, X, File, Loader2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FadeIn, AnimatedList } from '@/components/ui/Animations';
-import { useToast, ToastContainer } from '@/components/ui/Toast';
-import { LoadingSpinner, FullPageLoader } from '@/components/ui/LoadingSpinner';
-import { useParams } from 'next/navigation';
+
+// 🔥 IMPORTAR NOVOS SERVICES
+import { 
+  listenToChat,
+  listenToChatMessages,
+  sendMessage,
+  markAsRead
+} from '@/services/chat';
+import { Chat, ChatMessage } from '@/services/chat';
 
 export default function ChatPage() {
   const params = useParams();
+  const router = useRouter();
   const chatId = params.chatId as string;
   const { user } = useAuth();
-  const { toasts, addToast, removeToast, success, error } = useToast();
   
   const [chat, setChat] = useState<Chat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [newMessage, setNewMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
-  const [typing, setTyping] = useState<string | null>(null);
-  const [showQuickActions, setShowQuickActions] = useState(false);
-  const [isRecording, setIsRecording] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [typing, setTyping] = useState(false);
+  const [otherTyping, setOtherTyping] = useState(false);
   
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
+  // 🔥 OUVIR CHAT EM TEMPO REAL
   useEffect(() => {
     if (!chatId || !user) return;
     
-    loadChat();
-    setupRealtimeListeners();
-    
+    console.log('🔥 Iniciando listener de chat:', chatId);
+
+    const unsubscribeChat = listenToChat(chatId, (chatData) => {
+      console.log('📥 Chat recebido:', chatData);
+      setChat(chatData);
+      setLoading(false);
+    });
+
+    const unsubscribeMessages = listenToChatMessages(chatId, (messagesData) => {
+      console.log('📥 Mensagens recebidas:', messagesData.length);
+      setMessages(messagesData);
+    });
+
     return () => {
-      // Cleanup listeners se necessário
+      console.log('🛑 Removendo listeners de chat');
+      unsubscribeChat();
+      unsubscribeMessages();
     };
   }, [chatId, user]);
 
@@ -49,104 +78,198 @@ export default function ChatPage() {
     scrollToBottom();
   }, [messages]);
 
-  const loadChat = async () => {
-    try {
-      setLoading(true);
-      const chatData = await chatsService.getById(chatId);
-      setChat(chatData);
-      
-      if (chatData) {
-        const messagesData = await chatsService.getMessages(chatId);
-        setMessages(messagesData);
-        
-        // Marcar mensagens como lidas
-        await chatsService.markAsRead(chatId, user!.id);
-      }
-    } catch (error) {
-      console.error('Erro ao carregar chat:', error);
-    } finally {
-      setLoading(false);
+  // 🔥 MARCAR COMO LIDO QUANDO ABRIR O CHAT
+  useEffect(() => {
+    if (chat && user) {
+      const isClient = chat.clientId === user.uid;
+      const userType = isClient ? 'client' : 'professional';
+      markAsRead(chatId, user.uid, userType);
     }
-  };
+  }, [chat, user, chatId]);
 
-  const setupRealtimeListeners = () => {
-    // Listener para novas mensagens
-    const unsubscribeMessages = realtimeService.subscribeToMessages(
-      chatId,
-      (newMessages) => {
-        setMessages(newMessages);
-        if (user) {
-          chatsService.markAsRead(chatId, user.id);
-        }
-      }
-    );
+  // 🔥 FUNÇÃO PARA UPLOAD DE IMAGEM
+  const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
 
-    // Listener para status de typing
-    const unsubscribeTyping = realtimeService.subscribeToTyping(
-      chatId,
-      (typingUserId) => {
-        if (typingUserId !== user?.id) {
-          setTyping(typingUserId);
-          // Remove typing status após 3 segundos
-          setTimeout(() => setTyping(null), 3000);
-        }
-      }
-    );
+    if (!file.type.startsWith('image/')) {
+      alert('Por favor, selecione apenas imagens');
+      return;
+    }
 
-    return () => {
-      unsubscribeMessages();
-      unsubscribeTyping();
+    if (file.size > 10 * 1024 * 1024) {
+      alert('Imagem muito grande. Máximo 10MB');
+      return;
+    }
+
+    setSelectedImage(file);
+    setSelectedFile(null);
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setImagePreview(reader.result as string);
     };
+    reader.readAsDataURL(file);
   };
 
-  const sendMessage = async () => {
-    if (!newMessage.trim() || !user || !chat || sending) return;
+  // 🔥 FUNÇÃO PARA UPLOAD DE ARQUIVO
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 20 * 1024 * 1024) {
+      alert('Arquivo muito grande. Máximo 20MB');
+      return;
+    }
+
+    setSelectedFile(file);
+    setSelectedImage(null);
+    setImagePreview(null);
+  };
+
+  // 🔥 FUNÇÃO PARA REMOVER IMAGEM/ARQUIVO SELECIONADO
+  const handleRemoveAttachment = () => {
+    setSelectedImage(null);
+    setSelectedFile(null);
+    setImagePreview(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (imageInputRef.current) imageInputRef.current.value = '';
+  };
+
+  // 🔥 FUNÇÃO PARA ENVIAR MENSAGEM
+  const handleSendMessage = async () => {
+    if ((!newMessage.trim() && !selectedImage && !selectedFile) || !user || !chat || sending || uploading) return;
 
     setSending(true);
+    setUploading(true);
     try {
-      const message: Omit<ChatMessage, 'id' | 'createdAt'> = {
-        chatId,
-        senderId: user.id,
-        senderName: user.name || 'Usuário',
-        content: newMessage.trim(),
-        type: 'text',
-        readBy: [user.id]
-      };
+      let imageUrl: string | undefined;
+      let fileUrl: string | undefined;
+      let fileName: string | undefined;
 
-      await chatsService.sendMessage(chatId, message);
+      // Upload de imagem
+      if (selectedImage) {
+        try {
+          const fileExtension = selectedImage.name.split('.').pop() || 'jpg';
+          const fileName = `chat_${Date.now()}.${fileExtension}`;
+          const storagePath = `chat_images/${chatId}/${fileName}`;
+          const storageRef = ref(storage, storagePath);
+          const snapshot = await uploadBytes(storageRef, selectedImage);
+          imageUrl = await getDownloadURL(snapshot.ref);
+          console.log('✅ Imagem enviada:', imageUrl);
+        } catch (uploadError: any) {
+          console.error('❌ Erro ao fazer upload da imagem:', uploadError);
+          alert('Erro ao enviar imagem. Tente novamente.');
+          setSending(false);
+          setUploading(false);
+          return;
+        }
+      }
+
+      // Upload de arquivo
+      if (selectedFile) {
+        try {
+          const fileExtension = selectedFile.name.split('.').pop() || 'file';
+          const fileName = `chat_${Date.now()}.${fileExtension}`;
+          const storagePath = `chat_files/${chatId}/${fileName}`;
+          const storageRef = ref(storage, storagePath);
+          const snapshot = await uploadBytes(storageRef, selectedFile);
+          fileUrl = await getDownloadURL(snapshot.ref);
+          fileName = selectedFile.name;
+          console.log('✅ Arquivo enviado:', fileUrl);
+        } catch (uploadError: any) {
+          console.error('❌ Erro ao fazer upload do arquivo:', uploadError);
+          alert('Erro ao enviar arquivo. Tente novamente.');
+          setSending(false);
+          setUploading(false);
+          return;
+        }
+      }
+
+      // Determinar tipo de sender
+      const isClient = chat.clientId === user.uid;
+      const senderType = isClient ? 'client' : 'professional';
+
+      // Enviar mensagem
+      await sendMessage({
+        chatId,
+        senderId: user.uid,
+        senderName: user.displayName || 'Usuário',
+        senderType,
+        message: newMessage.trim() || (selectedImage ? '📷 Imagem' : selectedFile ? `📎 ${selectedFile.name}` : ''),
+        imageUrl,
+        fileUrl,
+        fileName
+      });
+
       setNewMessage('');
+      handleRemoveAttachment();
+      setTyping(false);
+      console.log('✅ Mensagem enviada com sucesso');
+      
     } catch (error) {
-      console.error('Erro ao enviar mensagem:', error);
+      console.error('❌ Erro ao enviar mensagem:', error);
+      setError('Erro ao enviar mensagem. Tente novamente.');
     } finally {
       setSending(false);
+      setUploading(false);
     }
   };
 
+  // 🔥 INDICADOR DE DIGITAÇÃO
+  useEffect(() => {
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+    }
+
+    if (newMessage.trim()) {
+      setTyping(true);
+      // Aqui você pode enviar um evento de "typing" para o Firestore se quiser
+      // Por enquanto, apenas local
+    } else {
+      typingTimeoutRef.current = setTimeout(() => {
+        setTyping(false);
+      }, 1000);
+    }
+
+    return () => {
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+      }
+    };
+  }, [newMessage]);
+
+  // 🔥 FUNÇÃO PARA ENVIAR COM ENTER
   const handleKeyPress = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      sendMessage();
+      handleSendMessage();
     }
   };
 
-  const handleTyping = () => {
-    if (user) {
-      realtimeService.updateTypingStatus(chatId, user.id);
-    }
-  };
-
+  // 🔥 FUNÇÃO PARA ROLAR PARA BAIXO
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
+  // 🔥 FUNÇÃO PARA FORMATAR HORÁRIO
   const formatTime = (timestamp: any) => {
-    const date = timestamp?.toDate ? timestamp.toDate() : new Date(timestamp);
+    if (!timestamp) return '';
+    const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
     return date.toLocaleTimeString('pt-BR', { 
       hour: '2-digit', 
       minute: '2-digit' 
     });
   };
 
+  // 🔥 FUNÇÃO PARA OBTER OUTRO PARTICIPANTE
+  const getOtherParticipant = () => {
+    if (!chat || !user) return null;
+    return chat.participants.find(p => p.id !== user.uid);
+  };
+
+  const otherParticipant = getOtherParticipant();
+
+  // 🔥 FUNÇÃO PARA FORMATAR DATA
   const formatDate = (timestamp: any) => {
     const date = timestamp?.toDate ? timestamp.toDate() : new Date(timestamp);
     const today = new Date();
@@ -162,15 +285,15 @@ export default function ChatPage() {
     }
   };
 
-  const getOtherParticipant = () => {
-    if (!chat || !user) return null;
-    return chat.participants.find(p => p.id !== user.id);
-  };
-
-  const otherParticipant = getOtherParticipant();
-
   if (loading) {
-    return <FullPageLoader message="Carregando conversa..." />;
+    return (
+      <div className="h-screen bg-gradient-to-br from-gray-900 via-black to-gray-900 flex items-center justify-center">
+        <div className="flex flex-col items-center space-y-4">
+          <div className="animate-spin w-12 h-12 border-4 border-[var(--primary-orange)] border-t-transparent rounded-full"></div>
+          <p className="text-white">Carregando conversa...</p>
+        </div>
+      </div>
+    );
   }
 
   if (!chat) {
@@ -190,13 +313,19 @@ export default function ChatPage() {
       {/* Header do Chat */}
       <div className="bg-gray-800/80 border-b border-gray-700 p-4 flex items-center justify-between">
         <div className="flex items-center space-x-3">
+          <button
+            onClick={() => router.back()}
+            className="p-2 hover:bg-gray-700 rounded-full transition-colors"
+          >
+            <ArrowLeft className="h-5 w-5 text-white" />
+          </button>
           <div className="w-10 h-10 bg-gradient-to-br from-orange-500 to-red-500 rounded-full flex items-center justify-center text-white font-semibold">
-            {otherParticipant?.name.charAt(0).toUpperCase()}
+            {otherParticipant?.name?.charAt(0).toUpperCase() || 'U'}
           </div>
           <div>
-            <h1 className="text-white font-semibold">{otherParticipant?.name}</h1>
+            <h1 className="text-white font-semibold">{otherParticipant?.name || 'Usuário'}</h1>
             <p className="text-gray-400 text-sm">
-              {chat.serviceRequest ? `Sobre: ${chat.serviceRequest.title}` : 'Conversa geral'}
+              {chat.serviceRequestId ? 'Conversa sobre serviço' : 'Conversa geral'}
             </p>
           </div>
         </div>
@@ -217,7 +346,7 @@ export default function ChatPage() {
       {/* Lista de Mensagens */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {messages.map((message, index) => {
-          const isMyMessage = message.senderId === user?.id;
+          const isMyMessage = message.senderId === user?.uid;
           const showDate = index === 0 || 
             formatDate(messages[index - 1].createdAt) !== formatDate(message.createdAt);
 
@@ -237,11 +366,52 @@ export default function ChatPage() {
                     ? 'bg-orange-600 text-white' 
                     : 'bg-gray-700 text-white'
                 } rounded-lg p-3 shadow-lg`}>
-                  <div className="break-words">{message.content}</div>
-                  <div className={`text-xs mt-1 ${
+                  {/* Exibir imagem se houver */}
+                  {message.imageUrl && (
+                    <div className="mb-2 rounded-lg overflow-hidden">
+                      <img 
+                        src={message.imageUrl} 
+                        alt="Imagem enviada" 
+                        className="max-w-full h-auto rounded-lg cursor-pointer hover:opacity-90 transition-opacity"
+                        onClick={() => window.open(message.imageUrl, '_blank')}
+                      />
+                    </div>
+                  )}
+                  
+                  {/* Exibir arquivo se houver */}
+                  {message.fileUrl && (
+                    <div className="mb-2 p-2 bg-black/20 rounded-lg flex items-center gap-2">
+                      <File className="h-5 w-5 flex-shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-medium truncate">{message.fileName || 'Arquivo'}</p>
+                        <a 
+                          href={message.fileUrl} 
+                          target="_blank" 
+                          rel="noopener noreferrer"
+                          className="text-xs underline hover:no-underline"
+                        >
+                          Baixar arquivo
+                        </a>
+                      </div>
+                    </div>
+                  )}
+                  
+                  {/* Exibir mensagem de texto se houver */}
+                  {(message.message || (message as any).content) && (
+                    <div className="break-words">{message.message || (message as any).content}</div>
+                  )}
+                  
+                  <div className={`text-xs mt-1 flex items-center gap-1 ${
                     isMyMessage ? 'text-orange-200' : 'text-gray-400'
                   }`}>
                     {formatTime(message.createdAt)}
+                    {isMyMessage && (
+                      message.isRead ? (
+                        <CheckCheck className="h-3 w-3" />
+                      ) : (
+                        <Check className="h-3 w-3" />
+                      )
+                    )}
                   </div>
                 </div>
               </div>
@@ -249,13 +419,28 @@ export default function ChatPage() {
           );
         })}
 
-        {typing && (
+        {/* Indicador de digitação */}
+        {otherTyping && (
           <div className="flex justify-start">
-            <div className="bg-gray-700 text-gray-300 rounded-lg p-3 shadow-lg">
-              <div className="flex space-x-1">
-                <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"></div>
-                <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{animationDelay: '0.1s'}}></div>
-                <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{animationDelay: '0.2s'}}></div>
+            <div className="bg-gray-700 text-white rounded-lg p-3 shadow-lg">
+              <div className="flex items-center gap-2">
+                <div className="flex gap-1">
+                  <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
+                  <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
+                  <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
+                </div>
+                <span className="text-xs text-gray-400">{otherParticipant?.name || 'Usuário'} está digitando...</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div className="flex justify-center">
+            <div className="bg-red-600 text-white rounded-lg p-3 shadow-lg">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4" />
+                <span className="text-sm">{error}</span>
               </div>
             </div>
           </div>
@@ -264,47 +449,93 @@ export default function ChatPage() {
         <div ref={messagesEndRef} />
       </div>
 
+      {/* Preview de imagem/arquivo selecionado */}
+      {(imagePreview || selectedFile) && (
+        <div className="bg-gray-800/80 border-t border-gray-700 p-4">
+          <div className="flex items-center gap-3 bg-gray-700/50 rounded-lg p-3">
+            {imagePreview && (
+              <div className="relative">
+                <img src={imagePreview} alt="Preview" className="w-20 h-20 object-cover rounded-lg" />
+                <button
+                  onClick={handleRemoveAttachment}
+                  className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 hover:bg-red-600 transition-colors"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+            {selectedFile && (
+              <div className="flex items-center gap-3 flex-1">
+                <File className="h-8 w-8 text-orange-500" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-white text-sm font-medium truncate">{selectedFile.name}</p>
+                  <p className="text-gray-400 text-xs">{(selectedFile.size / 1024 / 1024).toFixed(2)} MB</p>
+                </div>
+                <button
+                  onClick={handleRemoveAttachment}
+                  className="p-1 text-gray-400 hover:text-white transition-colors"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Input de Mensagem */}
       <div className="bg-gray-800/80 border-t border-gray-700 p-4">
         <div className="flex items-center space-x-2">
-          <input
-            type="file"
-            ref={fileInputRef}
-            className="hidden"
-            accept="image/*,application/pdf,.doc,.docx"
-          />
-          
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            className="p-2 text-gray-400 hover:text-white hover:bg-gray-700 rounded-lg transition-colors"
-          >
-            <Paperclip className="h-5 w-5" />
-          </button>
-
-          <div className="flex-1 relative">
+          {/* Botões de anexo */}
+          <div className="flex items-center gap-1">
             <input
-              type="text"
-              value={newMessage}
-              onChange={(e) => {
-                setNewMessage(e.target.value);
-                handleTyping();
-              }}
-              onKeyPress={handleKeyPress}
-              placeholder="Digite sua mensagem..."
-              className="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-xl text-white placeholder-gray-400 focus:border-orange-500 pr-12"
+              ref={imageInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleImageSelect}
+              className="hidden"
             />
-            <button className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-white">
-              <Smile className="h-5 w-5" />
+            <input
+              ref={fileInputRef}
+              type="file"
+              onChange={handleFileSelect}
+              className="hidden"
+            />
+            <button
+              onClick={() => imageInputRef.current?.click()}
+              className="p-2 text-gray-400 hover:text-orange-500 hover:bg-gray-700 rounded-lg transition-colors"
+              title="Enviar imagem"
+            >
+              <Image className="h-5 w-5" />
+            </button>
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className="p-2 text-gray-400 hover:text-orange-500 hover:bg-gray-700 rounded-lg transition-colors"
+              title="Enviar arquivo"
+            >
+              <Paperclip className="h-5 w-5" />
             </button>
           </div>
 
+          <div className="flex-1 relative">
+            <input
+              ref={inputRef}
+              type="text"
+              value={newMessage}
+              onChange={(e) => setNewMessage(e.target.value)}
+              onKeyPress={handleKeyPress}
+              placeholder="Digite sua mensagem..."
+              className="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-xl text-white placeholder-gray-400 focus:border-orange-500 focus:outline-none"
+            />
+          </div>
+
           <button
-            onClick={sendMessage}
-            disabled={!newMessage.trim() || sending}
+            onClick={handleSendMessage}
+            disabled={(!newMessage.trim() && !selectedImage && !selectedFile) || sending || uploading}
             className="p-3 bg-orange-600 hover:bg-orange-700 disabled:bg-gray-600 text-white rounded-xl transition-colors"
           >
-            {sending ? (
-              <div className="animate-spin w-5 h-5 border-2 border-white border-t-transparent rounded-full" />
+            {sending || uploading ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
             ) : (
               <Send className="h-5 w-5" />
             )}

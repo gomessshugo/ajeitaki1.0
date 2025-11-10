@@ -135,11 +135,26 @@ const nextConfig = {
   // Configurações de ambiente
   env: {
     CUSTOM_BUILD_TIME: new Date().toISOString(),
-    CUSTOM_BUILD_VERSION: process.env.npm_package_version || '1.0.0'
+    CUSTOM_BUILD_VERSION: process.env.npm_package_version || '1.0.0',
+    // Firebase - Garantir que as variáveis estejam disponíveis no build
+    NEXT_PUBLIC_FIREBASE_API_KEY: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || '',
+    NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || '',
+    NEXT_PUBLIC_FIREBASE_PROJECT_ID: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || '',
+    NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || '',
+    NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || '',
+    NEXT_PUBLIC_FIREBASE_APP_ID: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || ''
   },
 
-  // Output standalone para Docker
-  output: process.env.NODE_ENV === 'production' ? 'standalone' : undefined,
+  // Output standalone para Docker ou export estático para mobile
+  output: process.env.MOBILE_BUILD === 'true' ? 'export' : (process.env.NODE_ENV === 'production' ? 'standalone' : undefined),
+  
+  // Configuração para export estático (mobile)
+  ...(process.env.MOBILE_BUILD === 'true' && {
+    trailingSlash: true,
+    images: {
+      unoptimized: true
+    }
+  }),
 
   // Configuração de transpilação
   transpilePackages: [

@@ -6,6 +6,8 @@ import { ToastProvider } from "@/context/ToastContext";
 import { ErrorBoundary } from "@/services/logger";
 import { ServiceWorkerProvider } from "@/components/ServiceWorkerProvider";
 import { ClientProviders } from "@/components/ClientProviders";
+import { CapacitorProvider } from "@/components/CapacitorProvider";
+import { PushNotificationProvider } from "@/components/PushNotificationProvider";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -48,15 +50,19 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
         <ErrorBoundary>
-          <ClientProviders>
-            <AuthProvider>
-              <ToastProvider>
-                <ServiceWorkerProvider>
-                  {children}
-                </ServiceWorkerProvider>
-              </ToastProvider>
-            </AuthProvider>
-          </ClientProviders>
+          <CapacitorProvider>
+            <ClientProviders>
+              <AuthProvider>
+                <PushNotificationProvider>
+                  <ToastProvider>
+                    <ServiceWorkerProvider>
+                      {children}
+                    </ServiceWorkerProvider>
+                  </ToastProvider>
+                </PushNotificationProvider>
+              </AuthProvider>
+            </ClientProviders>
+          </CapacitorProvider>
         </ErrorBoundary>
       </body>
     </html>

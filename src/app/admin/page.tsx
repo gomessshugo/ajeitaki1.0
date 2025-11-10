@@ -347,6 +347,16 @@ export default function AdminDashboard() {
         </Link>
 
         <Link
+          href="/admin/chats"
+          className="bg-gray-800/50 border border-gray-700 rounded-xl p-3 lg:p-4 hover:border-blue-500/50 hover:bg-blue-500/10 transition-all group"
+        >
+          <div className="flex flex-col items-center space-y-2">
+            <MessageSquare className="h-8 w-8 text-blue-400 group-hover:scale-110 transition-transform" />
+            <span className="text-white text-sm font-medium">Chats</span>
+          </div>
+        </Link>
+
+        <Link
           href="/admin/notifications"
           className="bg-gray-800/50 border border-gray-700 rounded-xl p-3 lg:p-4 hover:border-pink-500/50 hover:bg-pink-500/10 transition-all group"
         >

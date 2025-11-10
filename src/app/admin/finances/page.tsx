@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useAuth } from '@/context/AuthContext';
 import {
   ArrowLeft, DollarSign, TrendingUp, TrendingDown, CreditCard,
   Wallet, Users, Download, Filter, Search, Calendar, Eye, 
@@ -33,17 +34,170 @@ interface FinancialMetrics {
   transactions: Transaction[];
 }
 
+interface Withdrawal {
+  id: string;
+  professionalId: string;
+  professionalName?: string;
+  amount: number;
+  method: 'pix' | 'bank_transfer';
+  pixKey?: string;
+  bankData?: {
+    bank: string;
+    agency: string;
+    account: string;
+    accountType: 'checking' | 'savings';
+  };
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  createdAt: any;
+  updatedAt?: any;
+}
+
+interface Payment {
+  id: string;
+  serviceRequestId: string;
+  clientId: string;
+  professionalId: string;
+  clientName?: string;
+  professionalName?: string;
+  amount: number;
+  professionalAmount: number;
+  platformFeeAmount: number;
+  status: string;
+  createdAt: any;
+}
+
 export default function AdminFinances() {
+  const { user } = useAuth();
   const [financialData, setFinancialData] = useState<FinancialMetrics | null>(null);
   const [loading, setLoading] = useState(false);
   const [selectedPeriod, setSelectedPeriod] = useState('30d');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('all');
   const [filterStatus, setFilterStatus] = useState('all');
+  const [pendingWithdrawals, setPendingWithdrawals] = useState<Withdrawal[]>([]);
+  const [loadingWithdrawals, setLoadingWithdrawals] = useState(false);
+  const [processingWithdrawal, setProcessingWithdrawal] = useState<string | null>(null);
+  const [heldPayments, setHeldPayments] = useState<Payment[]>([]);
+  const [clientConfirmedPayments, setClientConfirmedPayments] = useState<Payment[]>([]);
+  const [loadingPayments, setLoadingPayments] = useState(false);
+  const [releasingPayment, setReleasingPayment] = useState<string | null>(null);
 
   useEffect(() => {
     loadFinancialData();
+    loadPendingWithdrawals();
+    loadHeldPayments();
   }, [selectedPeriod]);
+
+  const loadPendingWithdrawals = async () => {
+    try {
+      setLoadingWithdrawals(true);
+      const { getPendingWithdrawals } = await import('@/services/payments');
+      const withdrawals = await getPendingWithdrawals();
+      
+      // Buscar nomes dos profissionais
+      const withdrawalsWithNames = await Promise.all(
+        withdrawals.map(async (w) => {
+          try {
+            const { doc, getDoc } = await import('firebase/firestore');
+            const { db } = await import('@/lib/firebase');
+            const userDoc = await getDoc(doc(db, 'users', w.professionalId));
+            const professionalName = userDoc.data()?.displayName || userDoc.data()?.name || 'Profissional';
+            return { ...w, professionalName };
+          } catch {
+            return { ...w, professionalName: 'Profissional' };
+          }
+        })
+      );
+      
+      setPendingWithdrawals(withdrawalsWithNames);
+    } catch (error) {
+      console.error('Erro ao carregar saques pendentes:', error);
+    } finally {
+      setLoadingWithdrawals(false);
+    }
+  };
+
+  const loadHeldPayments = async () => {
+    try {
+      setLoadingPayments(true);
+      const { getHeldPayments, getClientConfirmedPayments } = await import('@/services/payments');
+      const [held, confirmed] = await Promise.all([
+        getHeldPayments(),
+        getClientConfirmedPayments()
+      ]);
+      
+      // Buscar nomes dos clientes e profissionais
+      const enrichPayments = async (payments: Payment[]) => {
+        return Promise.all(
+          payments.map(async (p) => {
+            try {
+              const { doc, getDoc } = await import('firebase/firestore');
+              const { db } = await import('@/lib/firebase');
+              const [clientDoc, professionalDoc] = await Promise.all([
+                getDoc(doc(db, 'users', p.clientId)),
+                getDoc(doc(db, 'users', p.professionalId))
+              ]);
+              return {
+                ...p,
+                clientName: clientDoc.data()?.displayName || clientDoc.data()?.name || 'Cliente',
+                professionalName: professionalDoc.data()?.displayName || professionalDoc.data()?.name || 'Profissional'
+              };
+            } catch {
+              return { ...p, clientName: 'Cliente', professionalName: 'Profissional' };
+            }
+          })
+        );
+      };
+      
+      setHeldPayments(await enrichPayments(held));
+      setClientConfirmedPayments(await enrichPayments(confirmed));
+    } catch (error) {
+      console.error('Erro ao carregar pagamentos retidos:', error);
+    } finally {
+      setLoadingPayments(false);
+    }
+  };
+
+  const handleProcessWithdrawal = async (withdrawalId: string) => {
+    if (!confirm('Confirmar processamento deste saque?')) return;
+    
+    setProcessingWithdrawal(withdrawalId);
+    try {
+      const { processWithdrawal } = await import('@/services/payments');
+      await processWithdrawal(withdrawalId);
+      alert('✅ Saque processado com sucesso!');
+      loadPendingWithdrawals();
+      loadFinancialData();
+    } catch (error: any) {
+      console.error('Erro ao processar saque:', error);
+      alert(error.message || 'Erro ao processar saque. Tente novamente.');
+    } finally {
+      setProcessingWithdrawal(null);
+    }
+  };
+
+  const handleReleasePayment = async (paymentId: string) => {
+    if (!user) {
+      alert('Usuário não autenticado');
+      return;
+    }
+    
+    if (!confirm('Confirmar liberação deste pagamento para o profissional?')) return;
+    
+    setReleasingPayment(paymentId);
+    try {
+      const { releasePaymentToProfessional } = await import('@/services/payments');
+      await releasePaymentToProfessional(paymentId, user.uid);
+      alert('✅ Pagamento liberado com sucesso!');
+      loadHeldPayments();
+      loadFinancialData();
+    } catch (error: any) {
+      console.error('Erro ao liberar pagamento:', error);
+      alert(error.message || 'Erro ao liberar pagamento. Tente novamente.');
+    } finally {
+      setReleasingPayment(null);
+    }
+  };
 
   const loadFinancialData = async () => {
     try {
@@ -341,6 +495,229 @@ export default function AdminFinances() {
           </div>
         </div>
       </div>
+
+      {/* Pending Withdrawals Section */}
+      {pendingWithdrawals.length > 0 && (
+        <div className="bg-gradient-to-br from-yellow-600/20 to-orange-600/20 border border-yellow-500/30 rounded-xl p-6 mb-8">
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h3 className="text-xl font-bold text-white mb-1">Saques Pendentes</h3>
+              <p className="text-yellow-200 text-sm">{pendingWithdrawals.length} saque(s) aguardando processamento</p>
+            </div>
+            <AlertTriangle className="h-6 w-6 text-yellow-400" />
+          </div>
+
+          <div className="space-y-4">
+            {pendingWithdrawals.map((withdrawal) => (
+              <div
+                key={withdrawal.id}
+                className="bg-gray-800/50 border border-gray-700 rounded-xl p-6"
+              >
+                <div className="flex items-center justify-between flex-wrap gap-4">
+                  <div className="flex-1">
+                    <div className="flex items-center gap-4 mb-3">
+                      <div className="p-3 bg-yellow-500/20 rounded-xl">
+                        <Wallet className="h-6 w-6 text-yellow-400" />
+                      </div>
+                      <div>
+                        <p className="text-white font-semibold text-lg">
+                          {withdrawal.professionalName || 'Profissional'}
+                        </p>
+                        <p className="text-gray-400 text-sm">ID: {withdrawal.professionalId.substring(0, 8)}...</p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                      <div>
+                        <p className="text-gray-400 text-sm mb-1">Valor</p>
+                        <p className="text-white font-bold text-xl">
+                          {formatCurrency(withdrawal.amount)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-gray-400 text-sm mb-1">Método</p>
+                        <p className="text-white font-medium">
+                          {withdrawal.method === 'pix' ? 'PIX' : 'Transferência Bancária'}
+                        </p>
+                      </div>
+                      {withdrawal.method === 'pix' && withdrawal.pixKey && (
+                        <div className="md:col-span-2">
+                          <p className="text-gray-400 text-sm mb-1">Chave PIX</p>
+                          <p className="text-white font-mono text-sm bg-gray-900/50 p-2 rounded">
+                            {withdrawal.pixKey}
+                          </p>
+                        </div>
+                      )}
+                      {withdrawal.method === 'bank_transfer' && withdrawal.bankData && (
+                        <div className="md:col-span-2 space-y-2">
+                          <div>
+                            <p className="text-gray-400 text-sm mb-1">Banco</p>
+                            <p className="text-white">{withdrawal.bankData.bank}</p>
+                          </div>
+                          <div className="grid grid-cols-2 gap-4">
+                            <div>
+                              <p className="text-gray-400 text-sm mb-1">Agência</p>
+                              <p className="text-white">{withdrawal.bankData.agency}</p>
+                            </div>
+                            <div>
+                              <p className="text-gray-400 text-sm mb-1">Conta</p>
+                              <p className="text-white">
+                                {withdrawal.bankData.account} ({withdrawal.bankData.accountType === 'checking' ? 'Corrente' : 'Poupança'})
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      {withdrawal.createdAt && (
+                        <div>
+                          <p className="text-gray-400 text-sm mb-1">Solicitado em</p>
+                          <p className="text-white text-sm">
+                            {withdrawal.createdAt.toDate ? withdrawal.createdAt.toDate().toLocaleDateString('pt-BR') : new Date(withdrawal.createdAt).toLocaleDateString('pt-BR')}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-3">
+                    <button
+                      onClick={() => handleProcessWithdrawal(withdrawal.id)}
+                      disabled={processingWithdrawal === withdrawal.id}
+                      className="px-6 py-3 bg-green-600 hover:bg-green-700 text-white font-semibold rounded-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                    >
+                      {processingWithdrawal === withdrawal.id ? (
+                        <>
+                          <div className="animate-spin w-4 h-4 border-2 border-white border-t-transparent rounded-full"></div>
+                          <span>Processando...</span>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle className="h-5 w-5" />
+                          <span>Processar Saque</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 🔥 Pagamentos Confirmados pelo Cliente (Aguardando Aprovação do Admin) */}
+      {clientConfirmedPayments.length > 0 && (
+        <div className="bg-gradient-to-br from-blue-600/20 to-cyan-600/20 border border-blue-500/30 rounded-xl p-6 mb-8">
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h3 className="text-xl font-bold text-white mb-1">💰 Pagamentos Aguardando Aprovação</h3>
+              <p className="text-blue-200 text-sm">{clientConfirmedPayments.length} pagamento(s) confirmado(s) pelo cliente, aguardando sua aprovação</p>
+            </div>
+            <CheckCircle className="h-6 w-6 text-blue-400" />
+          </div>
+
+          <div className="space-y-4">
+            {clientConfirmedPayments.map((payment: any) => (
+              <div
+                key={payment.id}
+                className="bg-gray-800/50 border border-gray-700 rounded-xl p-6"
+              >
+                <div className="flex items-center justify-between flex-wrap gap-4">
+                  <div className="flex-1">
+                    <div className="flex items-center gap-4 mb-3">
+                      <div className="p-3 bg-blue-500/20 rounded-xl">
+                        <DollarSign className="h-6 w-6 text-blue-400" />
+                      </div>
+                      <div>
+                        <p className="text-white font-semibold text-lg">
+                          {payment.clientName || 'Cliente'} → {payment.professionalName || 'Profissional'}
+                        </p>
+                        <p className="text-gray-400 text-sm">Serviço: {payment.serviceRequestId.substring(0, 8)}...</p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
+                      <div>
+                        <p className="text-gray-400 text-sm mb-1">Valor Total</p>
+                        <p className="text-white font-bold text-xl">
+                          {formatCurrency(payment.amount)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-gray-400 text-sm mb-1">Profissional Receberá</p>
+                        <p className="text-green-400 font-bold text-lg">
+                          {formatCurrency(payment.professionalAmount)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-gray-400 text-sm mb-1">Taxa da Plataforma</p>
+                        <p className="text-orange-400 font-bold text-lg">
+                          {formatCurrency(payment.platformFeeAmount)}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => handleReleasePayment(payment.id)}
+                    disabled={releasingPayment === payment.id}
+                    className="px-6 py-3 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-bold rounded-xl hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                  >
+                    {releasingPayment === payment.id ? (
+                      <>
+                        <RefreshCw className="h-5 w-5 animate-spin" />
+                        <span>Liberando...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle className="h-5 w-5" />
+                        <span>Liberar Pagamento</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 🔥 Pagamentos Retidos (Aguardando Confirmação do Cliente) */}
+      {heldPayments.length > 0 && (
+        <div className="bg-gradient-to-br from-yellow-600/20 to-orange-600/20 border border-yellow-500/30 rounded-xl p-6 mb-8">
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h3 className="text-xl font-bold text-white mb-1">⏳ Pagamentos Retidos</h3>
+              <p className="text-yellow-200 text-sm">{heldPayments.length} pagamento(s) aguardando confirmação do cliente</p>
+            </div>
+            <Clock className="h-6 w-6 text-yellow-400" />
+          </div>
+
+          <div className="space-y-4">
+            {heldPayments.map((payment: any) => (
+              <div
+                key={payment.id}
+                className="bg-gray-800/50 border border-gray-700 rounded-xl p-6"
+              >
+                <div className="flex items-center gap-4">
+                  <div className="p-3 bg-yellow-500/20 rounded-xl">
+                    <Clock className="h-6 w-6 text-yellow-400" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="text-white font-semibold text-lg">
+                      {payment.clientName || 'Cliente'} → {payment.professionalName || 'Profissional'}
+                    </p>
+                    <p className="text-gray-400 text-sm">Serviço: {payment.serviceRequestId.substring(0, 8)}...</p>
+                    <p className="text-yellow-200 text-sm mt-2">
+                      Valor: {formatCurrency(payment.amount)} | Aguardando cliente confirmar que serviço foi concluído
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="bg-gray-800/50 border border-gray-700 rounded-xl p-6 mb-8">

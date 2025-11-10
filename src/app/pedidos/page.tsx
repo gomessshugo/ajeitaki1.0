@@ -5,7 +5,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { auth } from '@/lib/firebase';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { collection, query, where, orderBy, onSnapshot } from 'firebase/firestore';
+import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import Link from 'next/link';
 import { 
@@ -21,7 +21,16 @@ interface ServiceRequest {
   category: string;
   status: string;
   createdAt: any;
-  budget: number;
+  budget: {
+    min: number;
+    max: number;
+    negotiable?: boolean;
+  } | number; // Aceita tanto objeto quanto número para compatibilidade
+  clientId?: string;
+  client?: {
+    id: string;
+    name: string;
+  };
 }
 
 export default function Pedidos() {
@@ -32,41 +41,88 @@ export default function Pedidos() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setLoading(false);
+      return;
+    }
 
+    // Query sem orderBy para evitar erro de índice composto
+    // Vamos ordenar em memória depois
     const q = query(
       collection(db, 'service_requests'),
-      where('clientId', '==', user.uid),
-      orderBy('createdAt', 'desc')
+      where('clientId', '==', user.uid)
     );
 
-    const unsubscribe = onSnapshot(q, (querySnapshot) => {
-      const requests = querySnapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as ServiceRequest[];
-      
-      setServiceRequests(requests);
-      setLoading(false);
-    });
+    const unsubscribe = onSnapshot(
+      q, 
+      (querySnapshot) => {
+        try {
+          const requests = querySnapshot.docs.map(doc => {
+            const data = doc.data();
+            return {
+              id: doc.id,
+              ...data,
+              // Garantir que createdAt seja um objeto Date ou Timestamp
+              createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : (data.createdAt || new Date())
+            };
+          }) as ServiceRequest[];
+          
+          // Ordenar em memória por data de criação (mais recente primeiro)
+          requests.sort((a, b) => {
+            const dateA = a.createdAt instanceof Date ? a.createdAt.getTime() : new Date(a.createdAt).getTime();
+            const dateB = b.createdAt instanceof Date ? b.createdAt.getTime() : new Date(b.createdAt).getTime();
+            return dateB - dateA; // Descendente
+          });
+          
+          setServiceRequests(requests);
+          setLoading(false);
+        } catch (error) {
+          console.error('❌ Erro ao processar pedidos:', error);
+          setLoading(false);
+        }
+      },
+      (error) => {
+        console.error('❌ Erro ao buscar pedidos:', error);
+        console.error('❌ Código do erro:', error.code);
+        console.error('❌ Mensagem do erro:', error.message);
+        
+        // Se for erro de índice, tentar sem orderBy
+        if (error.code === 'failed-precondition') {
+          console.log('⚠️ Índice composto necessário. Criando query sem orderBy...');
+          // A query já está sem orderBy, então apenas mostrar erro
+        }
+        
+        setLoading(false);
+      }
+    );
 
     return () => unsubscribe();
   }, [user]);
 
   const getStatusBadge = (status: string) => {
     const styles = {
+      open: 'bg-yellow-500/20 text-yellow-600 border border-yellow-500/30',
       aguardando_propostas: 'bg-yellow-500/20 text-yellow-600 border border-yellow-500/30',
+      proposals_received: 'bg-blue-500/20 text-blue-600 border border-blue-500/30',
       em_negociacao: 'bg-blue-500/20 text-blue-600 border border-blue-500/30',
+      accepted: 'bg-[var(--primary-orange)]/20 text-[var(--primary-orange)] border border-[var(--primary-orange)]/30',
       aceito: 'bg-[var(--primary-orange)]/20 text-[var(--primary-orange)] border border-[var(--primary-orange)]/30',
+      completed: 'bg-green-500/20 text-green-600 border border-green-500/30',
       concluido: 'bg-green-500/20 text-green-600 border border-green-500/30',
+      cancelled: 'bg-red-500/20 text-red-600 border border-red-500/30',
       cancelado: 'bg-red-500/20 text-red-600 border border-red-500/30'
     };
 
     const labels = {
+      open: 'Aberto',
       aguardando_propostas: 'Aguardando Propostas',
+      proposals_received: 'Propostas Recebidas',
       em_negociacao: 'Em Negociação',
+      accepted: 'Aceito',
       aceito: 'Aceito',
+      completed: 'Concluído',
       concluido: 'Concluído',
+      cancelled: 'Cancelado',
       cancelado: 'Cancelado'
     };
 
@@ -282,14 +338,21 @@ export default function Pedidos() {
                       <div className="flex items-center gap-2">
                         <DollarSign className={`h-4 w-4 ${theme === 'dark' ? 'text-green-400' : 'text-green-600'}`} />
                         <span className={`text-sm font-semibold ${theme === 'dark' ? 'text-green-400' : 'text-green-600'}`}>
-                          R$ {request.budget}
+                          {typeof request.budget === 'object' 
+                            ? `R$ ${request.budget.min.toFixed(2)} - R$ ${request.budget.max.toFixed(2)}`
+                            : `R$ ${typeof request.budget === 'number' ? request.budget.toFixed(2) : '0.00'}`
+                          }
                         </span>
                       </div>
                       
                       <div className="flex items-center gap-2">
                         <Calendar className={`h-4 w-4 ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`} />
                         <span className={`text-sm ${theme === 'dark' ? 'text-gray-400' : 'text-gray-600'}`}>
-                          {request.createdAt?.toDate?.()?.toLocaleDateString?.('pt-BR') || 'Data indisponível'}
+                          {request.createdAt instanceof Date 
+                            ? request.createdAt.toLocaleDateString('pt-BR')
+                            : request.createdAt?.toDate?.()?.toLocaleDateString?.('pt-BR') 
+                            || (request.createdAt ? new Date(request.createdAt).toLocaleDateString('pt-BR') : 'Data indisponível')
+                          }
                         </span>
                       </div>
 

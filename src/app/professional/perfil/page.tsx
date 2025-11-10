@@ -12,6 +12,7 @@ import {
   Star, Briefcase, MapPin, Phone, Mail, Calendar, Shield, CheckCircle
 } from 'lucide-react';
 import ProfessionalBottomNav from '@/components/ProfessionalBottomNav';
+import { listenToUserReviews, Review } from '@/services/reviews';
 
 interface ProfileData {
   name: string;
@@ -37,6 +38,7 @@ export default function ProfessionalProfilePage() {
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [reviews, setReviews] = useState<Review[]>([]);
   const [formData, setFormData] = useState<ProfileData>({
     name: '',
     email: '',
@@ -87,6 +89,17 @@ export default function ProfessionalProfilePage() {
     };
 
     loadProfile();
+  }, [user]);
+
+  // 🔥 OUVIR AVALIAÇÕES EM TEMPO REAL
+  useEffect(() => {
+    if (!user) return;
+
+    const unsubscribe = listenToUserReviews(user.uid, (reviewsData) => {
+      setReviews(reviewsData);
+    });
+
+    return () => unsubscribe();
   }, [user]);
 
   const handleSave = async () => {
@@ -265,8 +278,8 @@ export default function ProfessionalProfilePage() {
               <div>
                 <label className="block text-sm font-medium text-gray-300 mb-2">Nome Completo</label>
                 {editing ? (
-                  <input
-                    type="text"
+                <input
+                  type="text"
                     value={formData.name}
                     onChange={(e) => setFormData({...formData, name: e.target.value})}
                     className="w-full px-4 py-3 bg-neutral-black/50 border border-[var(--primary-orange)]/30 rounded-lg text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[var(--primary-orange)]/50"
@@ -280,7 +293,7 @@ export default function ProfessionalProfilePage() {
               <div>
                 <label className="block text-sm font-medium text-gray-300 mb-2">Email</label>
                 <p className="text-gray-400">{profile?.email || 'Não informado'}</p>
-              </div>
+                  </div>
 
               <div>
                 <label className="block text-sm font-medium text-gray-300 mb-2">Telefone</label>
@@ -297,7 +310,7 @@ export default function ProfessionalProfilePage() {
                 )}
               </div>
 
-              <div>
+                <div>
                 <label className="block text-sm font-medium text-gray-300 mb-2">CPF</label>
                 {editing ? (
                   <input
@@ -311,11 +324,11 @@ export default function ProfessionalProfilePage() {
                   <p className="text-white font-semibold">{profile?.cpf || 'Não informado'}</p>
                 )}
               </div>
-            </div>
+                </div>
 
             {/* Right Column */}
             <div className="space-y-6">
-              <div>
+                <div>
                 <label className="block text-sm font-medium text-gray-300 mb-2">Profissão</label>
                 {editing ? (
                   <input
@@ -343,9 +356,9 @@ export default function ProfessionalProfilePage() {
                 ) : (
                   <p className="text-white font-semibold">{profile?.experience || 'Não informado'}</p>
                 )}
-              </div>
+                </div>
 
-              <div>
+                <div>
                 <label className="block text-sm font-medium text-gray-300 mb-2">Endereço</label>
                 {editing ? (
                   <input
@@ -378,8 +391,53 @@ export default function ProfessionalProfilePage() {
             )}
           </div>
         </div>
-      </div>
 
+        {/* 🔥 SEÇÃO DE AVALIAÇÕES */}
+        {reviews.length > 0 && (
+          <div className="bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 rounded-2xl p-6 mb-8">
+            <h2 className="text-xl font-bold text-white mb-4 flex items-center gap-2">
+              <Star className="h-6 w-6 text-[var(--primary-orange)]" />
+              Avaliações Recebidas ({reviews.length})
+            </h2>
+            <div className="space-y-4">
+              {reviews.map((review) => (
+                <div key={review.id} className="bg-neutral-black/50 border border-[var(--primary-orange)]/20 rounded-lg p-4">
+                  <div className="flex items-start justify-between mb-2">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 bg-[var(--primary-orange)]/20 rounded-full flex items-center justify-center">
+                        <User className="h-5 w-5 text-[var(--primary-orange)]" />
+                      </div>
+                      <div>
+                        <h3 className="font-semibold text-white">{review.reviewer?.name || 'Cliente'}</h3>
+                        <div className="flex items-center gap-1">
+                          {[1, 2, 3, 4, 5].map((star) => (
+                            <Star
+                              key={star}
+                              className={`h-4 w-4 ${
+                                star <= (review.rating || 0)
+                                  ? 'text-yellow-400 fill-yellow-400'
+                                  : 'text-gray-600'
+                              }`}
+                            />
+                          ))}
+                          <span className="text-sm text-gray-400 ml-2">{review.rating}/5</span>
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-xs text-gray-500">
+                      {review.createdAt?.toDate ? review.createdAt.toDate().toLocaleDateString('pt-BR') : 'N/A'}
+                    </span>
+                  </div>
+                  {review.comment && (
+                    <p className="text-gray-300 text-sm mt-2">{review.comment}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+            </div>
+            
       {/* Bottom Navigation */}
       <ProfessionalBottomNav />
     </div>

@@ -1,0 +1,31 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Permitir upload de imagens de pedidos de serviço
+    match /service-requests/{userId}/{allPaths=**} {
+      // Permitir leitura para usuários autenticados
+      allow read: if request.auth != null;
+      // Permitir upload apenas para o próprio usuário
+      allow write: if request.auth != null && request.auth.uid == userId;
+    }
+    
+    // Permitir upload de avatares de usuários
+    match /avatars/{userId}/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && request.auth.uid == userId;
+    }
+    
+    // Permitir upload de documentos de profissionais
+    match /professional-documents/{userId}/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && request.auth.uid == userId;
+    }
+    
+    // Permitir upload de portfólio de profissionais
+    match /professional-portfolio/{userId}/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && request.auth.uid == userId;
+    }
+  }
+}
+
