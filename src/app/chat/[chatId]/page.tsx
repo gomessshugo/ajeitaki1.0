@@ -1,10 +1,12 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useParams, useRouter } from 'next/navigation';
-import { storage } from '@/lib/firebase';
+import { storage, db } from '@/lib/firebase';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { doc, getDoc } from 'firebase/firestore';
+import { hasPremiumPlan } from '@/services/subscriptions';
 
 // Para export estático (mobile)
 export const dynamic = 'force-dynamic';
@@ -21,7 +23,9 @@ import {
   listenToChat,
   listenToChatMessages,
   sendMessage,
-  markAsRead
+  markAsRead,
+  updateChatTypingStatus,
+  listenToChatTypingStatus
 } from '@/services/chat';
 import { Chat, ChatMessage } from '@/services/chat';
 
@@ -42,35 +46,47 @@ export default function ChatPage() {
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [typing, setTyping] = useState(false);
-  const [otherTyping, setOtherTyping] = useState(false);
+  const [clientTyping, setClientTyping] = useState(false);
+  const [professionalTyping, setProfessionalTyping] = useState(false);
+  const [adminTyping, setAdminTyping] = useState(false);
+  const [clientPhoto, setClientPhoto] = useState<string | null>(null);
+  const [professionalPhoto, setProfessionalPhoto] = useState<string | null>(null);
   
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const sendTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const isSendingRef = useRef(false); // Guard para evitar múltiplas chamadas simultâneas
 
   // 🔥 OUVIR CHAT EM TEMPO REAL
   useEffect(() => {
     if (!chatId || !user) return;
-    
-    console.log('🔥 Iniciando listener de chat:', chatId);
 
     const unsubscribeChat = listenToChat(chatId, (chatData) => {
-      console.log('📥 Chat recebido:', chatData);
       setChat(chatData);
       setLoading(false);
     });
 
     const unsubscribeMessages = listenToChatMessages(chatId, (messagesData) => {
-      console.log('📥 Mensagens recebidas:', messagesData.length);
       setMessages(messagesData);
     });
 
+    // 🔥 OUVIR STATUS DE DIGITAÇÃO EM TEMPO REAL
+    const unsubscribeTyping = listenToChatTypingStatus(
+      chatId,
+      (isClientTyping, isProfessionalTyping, isAdminTyping) => {
+        setClientTyping(isClientTyping);
+        setProfessionalTyping(isProfessionalTyping);
+        setAdminTyping(isAdminTyping);
+      }
+    );
+
     return () => {
-      console.log('🛑 Removendo listeners de chat');
       unsubscribeChat();
       unsubscribeMessages();
+      unsubscribeTyping();
     };
   }, [chatId, user]);
 
@@ -78,17 +94,62 @@ export default function ChatPage() {
     scrollToBottom();
   }, [messages]);
 
-  // 🔥 MARCAR COMO LIDO QUANDO ABRIR O CHAT
+  // Marcar como lido apenas uma vez quando o chat carregar
+  const hasMarkedAsRead = useRef<string | null>(null);
   useEffect(() => {
-    if (chat && user) {
+    if (chat && user && hasMarkedAsRead.current !== chatId) {
+      hasMarkedAsRead.current = chatId;
       const isClient = chat.clientId === user.uid;
       const userType = isClient ? 'client' : 'professional';
-      markAsRead(chatId, user.uid, userType);
+      markAsRead(chatId, user.uid, userType).catch(() => {
+        // Silenciar erros - não crítico
+      });
     }
-  }, [chat, user, chatId]);
+  }, [chat?.id, user?.uid, chatId]);
+
+  // 🔥 BUSCAR FOTOS DE PERFIL DOS PARTICIPANTES
+  useEffect(() => {
+    if (!chat) return;
+
+    const loadPhotos = async () => {
+      try {
+        // Buscar foto do cliente
+        if (chat.clientId) {
+          const clientDoc = await getDoc(doc(db, 'users', chat.clientId));
+          if (clientDoc.exists()) {
+            const clientData = clientDoc.data();
+            setClientPhoto(clientData.photoURL || clientData.avatar || null);
+          } else {
+            setClientPhoto(null);
+          }
+        } else {
+          setClientPhoto(null);
+        }
+
+        // Buscar foto do profissional
+        if (chat.professionalId) {
+          const professionalDoc = await getDoc(doc(db, 'users', chat.professionalId));
+          if (professionalDoc.exists()) {
+            const professionalData = professionalDoc.data();
+            setProfessionalPhoto(professionalData.photoURL || professionalData.avatar || null);
+          } else {
+            setProfessionalPhoto(null);
+          }
+        } else {
+          setProfessionalPhoto(null);
+        }
+      } catch (error) {
+        console.error('Erro ao carregar fotos de perfil:', error);
+        setClientPhoto(null);
+        setProfessionalPhoto(null);
+      }
+    };
+
+    loadPhotos();
+  }, [chat]);
 
   // 🔥 FUNÇÃO PARA UPLOAD DE IMAGEM
-  const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -102,6 +163,17 @@ export default function ChatPage() {
       return;
     }
 
+    // Verificar se o usuário tem plano premium para enviar imagens
+    if (user) {
+      const isPremium = await hasPremiumPlan(user.uid);
+      if (!isPremium) {
+        alert('📸 Envio de imagens no chat é uma funcionalidade Premium!\n\nUpgrade para Premium ou Pro para enviar imagens e arquivos no chat.');
+        if (imageInputRef.current) imageInputRef.current.value = '';
+        router.push('/premium');
+        return;
+      }
+    }
+
     setSelectedImage(file);
     setSelectedFile(null);
     const reader = new FileReader();
@@ -112,13 +184,24 @@ export default function ChatPage() {
   };
 
   // 🔥 FUNÇÃO PARA UPLOAD DE ARQUIVO
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     if (file.size > 20 * 1024 * 1024) {
       alert('Arquivo muito grande. Máximo 20MB');
       return;
+    }
+
+    // Verificar se o usuário tem plano premium para enviar arquivos
+    if (user) {
+      const isPremium = await hasPremiumPlan(user.uid);
+      if (!isPremium) {
+        alert('📎 Envio de arquivos no chat é uma funcionalidade Premium!\n\nUpgrade para Premium ou Pro para enviar imagens e arquivos no chat.');
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        router.push('/premium');
+        return;
+      }
     }
 
     setSelectedFile(file);
@@ -137,10 +220,29 @@ export default function ChatPage() {
 
   // 🔥 FUNÇÃO PARA ENVIAR MENSAGEM
   const handleSendMessage = async () => {
-    if ((!newMessage.trim() && !selectedImage && !selectedFile) || !user || !chat || sending || uploading) return;
+    if ((!newMessage.trim() && !selectedImage && !selectedFile) || !user || !chat || sending || uploading || isSendingRef.current) return;
+
+    // Guard para evitar múltiplas chamadas simultâneas
+    isSendingRef.current = true;
+
+    // Limpar timeout anterior se existir
+    if (sendTimeoutRef.current) {
+      clearTimeout(sendTimeoutRef.current);
+    }
+
+    // Timeout de segurança para evitar travamento
+    sendTimeoutRef.current = setTimeout(() => {
+      setSending(false);
+      setUploading(false);
+      setError('Timeout ao enviar mensagem. Tente novamente.');
+      sendTimeoutRef.current = null;
+      isSendingRef.current = false;
+    }, 30000); // 30 segundos
 
     setSending(true);
     setUploading(true);
+    setError(null);
+    
     try {
       let imageUrl: string | undefined;
       let fileUrl: string | undefined;
@@ -150,17 +252,20 @@ export default function ChatPage() {
       if (selectedImage) {
         try {
           const fileExtension = selectedImage.name.split('.').pop() || 'jpg';
-          const fileName = `chat_${Date.now()}.${fileExtension}`;
-          const storagePath = `chat_images/${chatId}/${fileName}`;
+          const storageFileName = `chat_${Date.now()}.${fileExtension}`;
+          const storagePath = `chat_images/${chatId}/${storageFileName}`;
           const storageRef = ref(storage, storagePath);
           const snapshot = await uploadBytes(storageRef, selectedImage);
           imageUrl = await getDownloadURL(snapshot.ref);
-          console.log('✅ Imagem enviada:', imageUrl);
         } catch (uploadError: any) {
-          console.error('❌ Erro ao fazer upload da imagem:', uploadError);
           alert('Erro ao enviar imagem. Tente novamente.');
           setSending(false);
           setUploading(false);
+          isSendingRef.current = false;
+          if (sendTimeoutRef.current) {
+            clearTimeout(sendTimeoutRef.current);
+            sendTimeoutRef.current = null;
+          }
           return;
         }
       }
@@ -169,18 +274,21 @@ export default function ChatPage() {
       if (selectedFile) {
         try {
           const fileExtension = selectedFile.name.split('.').pop() || 'file';
-          const fileName = `chat_${Date.now()}.${fileExtension}`;
-          const storagePath = `chat_files/${chatId}/${fileName}`;
+          const storageFileName = `chat_${Date.now()}.${fileExtension}`;
+          const storagePath = `chat_files/${chatId}/${storageFileName}`;
           const storageRef = ref(storage, storagePath);
           const snapshot = await uploadBytes(storageRef, selectedFile);
           fileUrl = await getDownloadURL(snapshot.ref);
           fileName = selectedFile.name;
-          console.log('✅ Arquivo enviado:', fileUrl);
         } catch (uploadError: any) {
-          console.error('❌ Erro ao fazer upload do arquivo:', uploadError);
           alert('Erro ao enviar arquivo. Tente novamente.');
           setSending(false);
           setUploading(false);
+          isSendingRef.current = false;
+          if (sendTimeoutRef.current) {
+            clearTimeout(sendTimeoutRef.current);
+            sendTimeoutRef.current = null;
+          }
           return;
         }
       }
@@ -204,30 +312,45 @@ export default function ChatPage() {
       setNewMessage('');
       handleRemoveAttachment();
       setTyping(false);
-      console.log('✅ Mensagem enviada com sucesso');
+      setError(null);
+      if (sendTimeoutRef.current) {
+        clearTimeout(sendTimeoutRef.current);
+        sendTimeoutRef.current = null;
+      }
       
-    } catch (error) {
-      console.error('❌ Erro ao enviar mensagem:', error);
-      setError('Erro ao enviar mensagem. Tente novamente.');
+    } catch (error: any) {
+      const errorMessage = error?.message || 'Erro ao enviar mensagem. Tente novamente.';
+      setError(errorMessage);
+      alert(errorMessage);
     } finally {
       setSending(false);
       setUploading(false);
+      isSendingRef.current = false;
     }
   };
 
-  // 🔥 INDICADOR DE DIGITAÇÃO
+  // Debounce para atualizar status de digitação
   useEffect(() => {
+    if (!chat || !user) return;
+
     if (typingTimeoutRef.current) {
       clearTimeout(typingTimeoutRef.current);
     }
 
+    // Determinar tipo de usuário
+    const isClient = chat.clientId === user.uid;
+    const userType = isClient ? 'client' : (user.email?.includes('admin') ? 'admin' : 'professional');
+
     if (newMessage.trim()) {
       setTyping(true);
-      // Aqui você pode enviar um evento de "typing" para o Firestore se quiser
-      // Por enquanto, apenas local
+      // Debounce de 500ms para evitar muitas atualizações
+      typingTimeoutRef.current = setTimeout(() => {
+        updateChatTypingStatus(chatId, user.uid, userType, true).catch(() => {});
+      }, 500);
     } else {
       typingTimeoutRef.current = setTimeout(() => {
         setTyping(false);
+        updateChatTypingStatus(chatId, user.uid, userType, false).catch(() => {});
       }, 1000);
     }
 
@@ -236,7 +359,7 @@ export default function ChatPage() {
         clearTimeout(typingTimeoutRef.current);
       }
     };
-  }, [newMessage]);
+  }, [newMessage, chat?.id, user?.uid, chatId]);
 
   // 🔥 FUNÇÃO PARA ENVIAR COM ENTER
   const handleKeyPress = (e: React.KeyboardEvent) => {
@@ -261,13 +384,37 @@ export default function ChatPage() {
     });
   };
 
-  // 🔥 FUNÇÃO PARA OBTER OUTRO PARTICIPANTE
-  const getOtherParticipant = () => {
+  // Memoizar otherParticipant para evitar recálculos
+  const otherParticipant = useMemo(() => {
     if (!chat || !user) return null;
-    return chat.participants.find(p => p.id !== user.uid);
+    
+    // Se o usuário atual é o cliente, retornar dados do profissional
+    if (chat.clientId === user.uid) {
+      return {
+        id: chat.professionalId,
+        name: chat.professionalName,
+        photo: professionalPhoto
+      };
+    }
+    
+    // Se o usuário atual é o profissional, retornar dados do cliente
+    if (chat.professionalId === user.uid) {
+      return {
+        id: chat.clientId,
+        name: chat.clientName,
+        photo: clientPhoto
+      };
+    }
+    
+    return null;
+  }, [chat, user, clientPhoto, professionalPhoto]);
+  
+  // 🔥 OBTER FOTO DO REMETENTE DA MENSAGEM
+  const getSenderPhoto = (senderId: string) => {
+    if (senderId === chat?.clientId) return clientPhoto;
+    if (senderId === chat?.professionalId) return professionalPhoto;
+    return null;
   };
-
-  const otherParticipant = getOtherParticipant();
 
   // 🔥 FUNÇÃO PARA FORMATAR DATA
   const formatDate = (timestamp: any) => {
@@ -287,7 +434,7 @@ export default function ChatPage() {
 
   if (loading) {
     return (
-      <div className="h-screen bg-gradient-to-br from-gray-900 via-black to-gray-900 flex items-center justify-center">
+      <div className="layout-client h-screen flex items-center justify-center">
         <div className="flex flex-col items-center space-y-4">
           <div className="animate-spin w-12 h-12 border-4 border-[var(--primary-orange)] border-t-transparent rounded-full"></div>
           <p className="text-white">Carregando conversa...</p>
@@ -298,7 +445,7 @@ export default function ChatPage() {
 
   if (!chat) {
     return (
-      <div className="h-screen bg-gradient-to-br from-gray-900 via-black to-gray-900 flex items-center justify-center">
+      <div className="layout-client h-screen flex items-center justify-center">
         <div className="text-center">
           <AlertCircle className="h-16 w-16 text-red-400 mx-auto mb-4" />
           <h2 className="text-xl font-semibold text-white mb-2">Conversa não encontrada</h2>
@@ -309,19 +456,27 @@ export default function ChatPage() {
   }
 
   return (
-    <div className="h-screen bg-gradient-to-br from-gray-900 via-black to-gray-900 flex flex-col">
+    <div className="layout-client h-screen flex flex-col pb-0">
       {/* Header do Chat */}
-      <div className="bg-gray-800/80 border-b border-gray-700 p-4 flex items-center justify-between">
+      <div className="bg-neutral-black-light/95 border-b border-[var(--primary-orange)]/30 p-4 flex items-center justify-between backdrop-blur-sm">
         <div className="flex items-center space-x-3">
           <button
             onClick={() => router.back()}
-            className="p-2 hover:bg-gray-700 rounded-full transition-colors"
+            className="p-2 hover:bg-neutral-black-lighter rounded-full transition-colors"
           >
             <ArrowLeft className="h-5 w-5 text-white" />
           </button>
-          <div className="w-10 h-10 bg-gradient-to-br from-orange-500 to-red-500 rounded-full flex items-center justify-center text-white font-semibold">
-            {otherParticipant?.name?.charAt(0).toUpperCase() || 'U'}
-          </div>
+          {otherParticipant?.photo ? (
+            <img 
+              src={otherParticipant.photo} 
+              alt={otherParticipant.name || 'Usuário'}
+              className="w-10 h-10 rounded-full object-cover border-2 border-[var(--primary-orange)]"
+            />
+          ) : (
+            <div className="w-10 h-10 bg-gradient-to-br from-[var(--primary-orange)] to-orange-600 rounded-full flex items-center justify-center text-white font-semibold">
+              {otherParticipant?.name?.charAt(0).toUpperCase() || 'U'}
+            </div>
+          )}
           <div>
             <h1 className="text-white font-semibold">{otherParticipant?.name || 'Usuário'}</h1>
             <p className="text-gray-400 text-sm">
@@ -331,13 +486,13 @@ export default function ChatPage() {
         </div>
 
         <div className="flex items-center space-x-2">
-          <button className="p-2 text-gray-400 hover:text-white hover:bg-gray-700 rounded-lg transition-colors">
+          <button className="p-2 text-gray-400 hover:text-[var(--primary-orange)] hover:bg-neutral-black-lighter rounded-lg transition-colors">
             <Phone className="h-5 w-5" />
           </button>
-          <button className="p-2 text-gray-400 hover:text-white hover:bg-gray-700 rounded-lg transition-colors">
+          <button className="p-2 text-gray-400 hover:text-[var(--primary-orange)] hover:bg-neutral-black-lighter rounded-lg transition-colors">
             <Video className="h-5 w-5" />
           </button>
-          <button className="p-2 text-gray-400 hover:text-white hover:bg-gray-700 rounded-lg transition-colors">
+          <button className="p-2 text-gray-400 hover:text-[var(--primary-orange)] hover:bg-neutral-black-lighter rounded-lg transition-colors">
             <MoreVertical className="h-5 w-5" />
           </button>
         </div>
@@ -354,17 +509,32 @@ export default function ChatPage() {
             <div key={message.id}>
               {showDate && (
                 <div className="text-center py-2">
-                  <span className="bg-gray-700 text-gray-300 text-xs px-3 py-1 rounded-full">
+                  <span className="bg-neutral-black-light text-gray-300 text-xs px-3 py-1 rounded-full">
                     {formatDate(message.createdAt)}
                   </span>
                 </div>
               )}
 
-              <div className={`flex ${isMyMessage ? 'justify-end' : 'justify-start'}`}>
+              <div className={`flex items-end gap-2 ${isMyMessage ? 'justify-end' : 'justify-start'}`}>
+                {!isMyMessage && (
+                  <div className="flex-shrink-0">
+                    {getSenderPhoto(message.senderId) ? (
+                      <img 
+                        src={getSenderPhoto(message.senderId) || ''} 
+                        alt={message.senderName}
+                        className="w-8 h-8 rounded-full object-cover border border-[var(--primary-orange)]/30"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 bg-gradient-to-br from-[var(--primary-orange)] to-orange-600 rounded-full flex items-center justify-center text-white text-xs font-semibold">
+                        {message.senderName?.charAt(0).toUpperCase() || 'U'}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className={`max-w-xs md:max-w-md ${
                   isMyMessage 
-                    ? 'bg-orange-600 text-white' 
-                    : 'bg-gray-700 text-white'
+                    ? 'bg-[var(--primary-orange)] text-white' 
+                    : 'bg-neutral-black-light text-white'
                 } rounded-lg p-3 shadow-lg`}>
                   {/* Exibir imagem se houver */}
                   {message.imageUrl && (
@@ -402,7 +572,7 @@ export default function ChatPage() {
                   )}
                   
                   <div className={`text-xs mt-1 flex items-center gap-1 ${
-                    isMyMessage ? 'text-orange-200' : 'text-gray-400'
+                    isMyMessage ? 'text-orange-100' : 'text-gray-400'
                   }`}>
                     {formatTime(message.createdAt)}
                     {isMyMessage && (
@@ -420,16 +590,26 @@ export default function ChatPage() {
         })}
 
         {/* Indicador de digitação */}
-        {otherTyping && (
+        {(clientTyping || professionalTyping || adminTyping) && (
           <div className="flex justify-start">
-            <div className="bg-gray-700 text-white rounded-lg p-3 shadow-lg">
+            <div className="bg-neutral-black-light text-white rounded-lg p-3 shadow-lg">
               <div className="flex items-center gap-2">
                 <div className="flex gap-1">
                   <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
                   <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
                   <div className="w-2 h-2 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
                 </div>
-                <span className="text-xs text-gray-400">{otherParticipant?.name || 'Usuário'} está digitando...</span>
+                <span className="text-xs text-gray-400">
+                  {adminTyping 
+                    ? 'Admin está digitando...' 
+                    : clientTyping && professionalTyping
+                      ? 'Cliente e Profissional estão digitando...'
+                      : clientTyping
+                        ? `${chat?.clientName || 'Cliente'} está digitando...`
+                        : professionalTyping
+                          ? `${chat?.professionalName || 'Profissional'} está digitando...`
+                          : 'Alguém está digitando...'}
+                </span>
               </div>
             </div>
           </div>
@@ -451,8 +631,8 @@ export default function ChatPage() {
 
       {/* Preview de imagem/arquivo selecionado */}
       {(imagePreview || selectedFile) && (
-        <div className="bg-gray-800/80 border-t border-gray-700 p-4">
-          <div className="flex items-center gap-3 bg-gray-700/50 rounded-lg p-3">
+        <div className="bg-neutral-black-light/95 border-t border-[var(--primary-orange)]/30 p-4">
+          <div className="flex items-center gap-3 bg-neutral-black/50 rounded-lg p-3">
             {imagePreview && (
               <div className="relative">
                 <img src={imagePreview} alt="Preview" className="w-20 h-20 object-cover rounded-lg" />
@@ -466,7 +646,7 @@ export default function ChatPage() {
             )}
             {selectedFile && (
               <div className="flex items-center gap-3 flex-1">
-                <File className="h-8 w-8 text-orange-500" />
+                <File className="h-8 w-8 text-[var(--primary-orange)]" />
                 <div className="flex-1 min-w-0">
                   <p className="text-white text-sm font-medium truncate">{selectedFile.name}</p>
                   <p className="text-gray-400 text-xs">{(selectedFile.size / 1024 / 1024).toFixed(2)} MB</p>
@@ -484,7 +664,7 @@ export default function ChatPage() {
       )}
 
       {/* Input de Mensagem */}
-      <div className="bg-gray-800/80 border-t border-gray-700 p-4">
+      <div className="bg-neutral-black-light/95 border-t border-[var(--primary-orange)]/30 p-4 sticky bottom-0 z-10">
         <div className="flex items-center space-x-2">
           {/* Botões de anexo */}
           <div className="flex items-center gap-1">
@@ -503,14 +683,14 @@ export default function ChatPage() {
             />
             <button
               onClick={() => imageInputRef.current?.click()}
-              className="p-2 text-gray-400 hover:text-orange-500 hover:bg-gray-700 rounded-lg transition-colors"
+              className="p-2 text-gray-400 hover:text-[var(--primary-orange)] hover:bg-neutral-black-lighter rounded-lg transition-colors"
               title="Enviar imagem"
             >
               <Image className="h-5 w-5" />
             </button>
             <button
               onClick={() => fileInputRef.current?.click()}
-              className="p-2 text-gray-400 hover:text-orange-500 hover:bg-gray-700 rounded-lg transition-colors"
+              className="p-2 text-gray-400 hover:text-[var(--primary-orange)] hover:bg-neutral-black-lighter rounded-lg transition-colors"
               title="Enviar arquivo"
             >
               <Paperclip className="h-5 w-5" />
@@ -525,14 +705,14 @@ export default function ChatPage() {
               onChange={(e) => setNewMessage(e.target.value)}
               onKeyPress={handleKeyPress}
               placeholder="Digite sua mensagem..."
-              className="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-xl text-white placeholder-gray-400 focus:border-orange-500 focus:outline-none"
+              className="w-full px-4 py-3 bg-neutral-black border border-[var(--primary-orange)]/30 rounded-xl text-white placeholder-gray-400 focus:border-[var(--primary-orange)] focus:outline-none"
             />
           </div>
 
           <button
             onClick={handleSendMessage}
             disabled={(!newMessage.trim() && !selectedImage && !selectedFile) || sending || uploading}
-            className="p-3 bg-orange-600 hover:bg-orange-700 disabled:bg-gray-600 text-white rounded-xl transition-colors"
+            className="p-3 bg-[var(--primary-orange)] hover:bg-orange-600 disabled:bg-gray-600 text-white rounded-xl transition-colors"
           >
             {sending || uploading ? (
               <Loader2 className="h-5 w-5 animate-spin" />

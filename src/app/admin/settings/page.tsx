@@ -15,6 +15,9 @@ interface SystemSettings {
   platformFee: number;
   minJobValue: number;
   maxJobValue: number;
+  minWithdrawal: number; // Saque mínimo
+  maxWithdrawal: number; // Saque máximo
+  withdrawalFee: number; // Taxa de saque
   autoApprovalEnabled: boolean;
   maintenanceMode: boolean;
   allowRegistrations: boolean;
@@ -27,6 +30,8 @@ interface SystemSettings {
   companyAddress: string;
   termsVersion: string;
   privacyVersion: string;
+  maxProposalsPerJob: number; // Máximo de propostas por trabalho
+  escrowHoldDays: number; // Dias para manter pagamento em garantia
 }
 
 interface NotificationSettings {
@@ -43,6 +48,9 @@ export default function AdminSettings() {
     platformFee: 5.0,
     minJobValue: 50,
     maxJobValue: 10000,
+    minWithdrawal: 50, // Saque mínimo de R$ 50
+    maxWithdrawal: 10000, // Saque máximo de R$ 10.000
+    withdrawalFee: 2.0, // Taxa de saque de 2%
     autoApprovalEnabled: false,
     maintenanceMode: false,
     allowRegistrations: true,
@@ -54,7 +62,9 @@ export default function AdminSettings() {
     supportPhone: '+55 11 99999-9999',
     companyAddress: 'São Paulo, SP',
     termsVersion: '1.0',
-    privacyVersion: '1.0'
+    privacyVersion: '1.0',
+    maxProposalsPerJob: 10, // Máximo de 10 propostas por trabalho
+    escrowHoldDays: 7 // Manter pagamento em garantia por 7 dias
   });
 
   const [notifications, setNotifications] = useState<NotificationSettings>({
@@ -120,6 +130,9 @@ export default function AdminSettings() {
         platformFee: 5.0,
         minJobValue: 50,
         maxJobValue: 10000,
+        minWithdrawal: 50,
+        maxWithdrawal: 10000,
+        withdrawalFee: 2.0,
         autoApprovalEnabled: false,
         maintenanceMode: false,
         allowRegistrations: true,
@@ -131,7 +144,9 @@ export default function AdminSettings() {
         supportPhone: '+55 11 99999-9999',
         companyAddress: 'São Paulo, SP',
         termsVersion: '1.0',
-        privacyVersion: '1.0'
+        privacyVersion: '1.0',
+        maxProposalsPerJob: 10,
+        escrowHoldDays: 7
       });
     }
   };
@@ -525,6 +540,74 @@ export default function AdminSettings() {
                     onChange={(e) => setSettings({...settings, maxJobValue: parseInt(e.target.value)})}
                     className="w-full bg-gray-700/50 border border-gray-600/50 rounded-lg px-4 py-2 text-white focus:outline-none focus:ring-2 focus:ring-green-500/50"
                   />
+                </div>
+
+                <div className="border-t border-gray-600/50 pt-4 mt-4">
+                  <h4 className="text-white font-medium mb-4">Configurações de Saque</h4>
+                  
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block text-white font-medium mb-2">Saque Mínimo (R$)</label>
+                      <input
+                        type="number"
+                        value={settings.minWithdrawal}
+                        onChange={(e) => setSettings({...settings, minWithdrawal: parseFloat(e.target.value)})}
+                        className="w-full bg-gray-700/50 border border-gray-600/50 rounded-lg px-4 py-2 text-white focus:outline-none focus:ring-2 focus:ring-green-500/50"
+                      />
+                      <p className="text-gray-400 text-xs mt-1">Valor mínimo que o profissional pode sacar</p>
+                    </div>
+
+                    <div>
+                      <label className="block text-white font-medium mb-2">Saque Máximo (R$)</label>
+                      <input
+                        type="number"
+                        value={settings.maxWithdrawal}
+                        onChange={(e) => setSettings({...settings, maxWithdrawal: parseFloat(e.target.value)})}
+                        className="w-full bg-gray-700/50 border border-gray-600/50 rounded-lg px-4 py-2 text-white focus:outline-none focus:ring-2 focus:ring-green-500/50"
+                      />
+                      <p className="text-gray-400 text-xs mt-1">Valor máximo que o profissional pode sacar por transação</p>
+                    </div>
+
+                    <div>
+                      <label className="block text-white font-medium mb-2">Taxa de Saque (%)</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={settings.withdrawalFee}
+                        onChange={(e) => setSettings({...settings, withdrawalFee: parseFloat(e.target.value)})}
+                        className="w-full bg-gray-700/50 border border-gray-600/50 rounded-lg px-4 py-2 text-white focus:outline-none focus:ring-2 focus:ring-green-500/50"
+                      />
+                      <p className="text-gray-400 text-xs mt-1">Taxa cobrada sobre cada saque realizado</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="border-t border-gray-600/50 pt-4 mt-4">
+                  <h4 className="text-white font-medium mb-4">Outras Configurações</h4>
+                  
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block text-white font-medium mb-2">Máximo de Propostas por Trabalho</label>
+                      <input
+                        type="number"
+                        value={settings.maxProposalsPerJob}
+                        onChange={(e) => setSettings({...settings, maxProposalsPerJob: parseInt(e.target.value)})}
+                        className="w-full bg-gray-700/50 border border-gray-600/50 rounded-lg px-4 py-2 text-white focus:outline-none focus:ring-2 focus:ring-green-500/50"
+                      />
+                      <p className="text-gray-400 text-xs mt-1">Número máximo de propostas que um trabalho pode receber</p>
+                    </div>
+
+                    <div>
+                      <label className="block text-white font-medium mb-2">Dias de Garantia (Escrow)</label>
+                      <input
+                        type="number"
+                        value={settings.escrowHoldDays}
+                        onChange={(e) => setSettings({...settings, escrowHoldDays: parseInt(e.target.value)})}
+                        className="w-full bg-gray-700/50 border border-gray-600/50 rounded-lg px-4 py-2 text-white focus:outline-none focus:ring-2 focus:ring-green-500/50"
+                      />
+                      <p className="text-gray-400 text-xs mt-1">Dias que o pagamento fica retido após confirmação do cliente</p>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

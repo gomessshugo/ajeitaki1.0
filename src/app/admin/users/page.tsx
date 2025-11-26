@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { collection, query, getDocs, doc, updateDoc, deleteDoc, orderBy, where } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { useAuth } from '@/hooks/useAuth';
 import Link from 'next/link';
 import {
   Users, Search, Filter, Eye, Edit, Trash2, UserCheck, UserX, 
@@ -29,6 +30,7 @@ interface User {
 }
 
 export default function AdminUsers() {
+  const { user } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -57,12 +59,41 @@ export default function AdminUsers() {
     }
   };
 
-  const updateUserStatus = async (userId: string, status: 'active' | 'suspended') => {
+  const [showBanModal, setShowBanModal] = useState(false);
+  const [banningUser, setBanningUser] = useState<User | null>(null);
+  const [banReason, setBanReason] = useState('');
+  const [banType, setBanType] = useState<'temporary' | 'permanent'>('temporary');
+  const [banDays, setBanDays] = useState(7);
+
+  const updateUserStatus = async (userId: string, status: 'active' | 'suspended' | 'banned') => {
     try {
       await updateDoc(doc(db, 'users', userId), { status });
       setUsers(users.map(u => u.id === userId ? { ...u, status } : u));
     } catch (error) {
       console.error('Erro ao atualizar status do usuário:', error);
+    }
+  };
+
+  const handleBanUser = async () => {
+    if (!banningUser || !banReason || !user?.uid) return;
+
+    try {
+      const { banUser } = await import('@/services/moderation');
+      
+      const expiresAt = banType === 'temporary' 
+        ? new Date(Date.now() + banDays * 24 * 60 * 60 * 1000)
+        : undefined;
+
+      await banUser(banningUser.id, user.uid, banReason, banType, expiresAt);
+      await updateUserStatus(banningUser.id, 'banned');
+      setShowBanModal(false);
+      setBanningUser(null);
+      setBanReason('');
+      alert('Usuário banido com sucesso.');
+      loadUsers(); // Recarregar lista
+    } catch (error) {
+      console.error('Erro ao banir usuário:', error);
+      alert('Erro ao banir usuário. Tente novamente.');
     }
   };
 
@@ -488,12 +519,42 @@ export default function AdminUsers() {
                       )}
                       
                       {userData.status === 'active' ? (
+                        <>
+                          <button 
+                            onClick={() => updateUserStatus(userData.id, 'suspended')}
+                            className="p-2 hover:bg-gray-700 rounded-lg text-gray-400 hover:text-yellow-400"
+                            title="Suspender usuário"
+                          >
+                            <Ban className="h-4 w-4" />
+                          </button>
+                          <button 
+                            onClick={() => {
+                              setBanningUser(userData);
+                              setShowBanModal(true);
+                            }}
+                            className="p-2 hover:bg-gray-700 rounded-lg text-gray-400 hover:text-red-400"
+                            title="Banir usuário"
+                          >
+                            <AlertTriangle className="h-4 w-4" />
+                          </button>
+                        </>
+                      ) : userData.status === 'banned' ? (
                         <button 
-                          onClick={() => updateUserStatus(userData.id, 'suspended')}
-                          className="p-2 hover:bg-gray-700 rounded-lg text-gray-400 hover:text-red-400"
-                          title="Suspender usuário"
+                          onClick={async () => {
+                            try {
+                              const { unbanUser } = await import('@/services/moderation');
+                              await unbanUser(userData.id);
+                              await updateUserStatus(userData.id, 'active');
+                              loadUsers();
+                            } catch (error) {
+                              console.error('Erro ao desbanir usuário:', error);
+                              alert('Erro ao desbanir usuário.');
+                            }
+                          }}
+                          className="p-2 hover:bg-gray-700 rounded-lg text-gray-400 hover:text-green-400"
+                          title="Desbanir usuário"
                         >
-                          <Ban className="h-4 w-4" />
+                          <Unlock className="h-4 w-4" />
                         </button>
                       ) : (
                         <button 
@@ -524,6 +585,104 @@ export default function AdminUsers() {
       {/* User Modal */}
       {showModal && selectedUser && (
         <UserModal user={selectedUser} onClose={() => setShowModal(false)} />
+      )}
+
+      {/* Ban Modal */}
+      {showBanModal && banningUser && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-gray-900 rounded-2xl p-6 max-w-md w-full">
+            <div className="flex items-center justify-between mb-6">
+              <h2 className="text-2xl font-bold text-white">Banir Usuário</h2>
+              <button 
+                onClick={() => {
+                  setShowBanModal(false);
+                  setBanningUser(null);
+                  setBanReason('');
+                }}
+                className="text-gray-400 hover:text-white"
+              >
+                <X className="h-6 w-6" />
+              </button>
+            </div>
+            
+            <div className="space-y-4">
+              <div>
+                <label className="text-gray-400 text-sm mb-2 block">Usuário</label>
+                <p className="text-white font-medium">{banningUser.name} ({banningUser.email})</p>
+              </div>
+
+              <div>
+                <label className="text-gray-400 text-sm mb-2 block">Tipo de Ban</label>
+                <div className="flex space-x-2">
+                  <button
+                    onClick={() => setBanType('temporary')}
+                    className={`flex-1 px-4 py-2 rounded-lg transition-colors ${
+                      banType === 'temporary'
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-gray-800 text-gray-400 hover:bg-gray-700'
+                    }`}
+                  >
+                    Temporário
+                  </button>
+                  <button
+                    onClick={() => setBanType('permanent')}
+                    className={`flex-1 px-4 py-2 rounded-lg transition-colors ${
+                      banType === 'permanent'
+                        ? 'bg-red-600 text-white'
+                        : 'bg-gray-800 text-gray-400 hover:bg-gray-700'
+                    }`}
+                  >
+                    Permanente
+                  </button>
+                </div>
+              </div>
+
+              {banType === 'temporary' && (
+                <div>
+                  <label className="text-gray-400 text-sm mb-2 block">Duração (dias)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={banDays}
+                    onChange={(e) => setBanDays(parseInt(e.target.value) || 7)}
+                    className="w-full px-4 py-2 bg-gray-800 border border-gray-700 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="text-gray-400 text-sm mb-2 block">Motivo do Ban *</label>
+                <textarea
+                  value={banReason}
+                  onChange={(e) => setBanReason(e.target.value)}
+                  placeholder="Descreva o motivo do banimento..."
+                  rows={4}
+                  className="w-full px-4 py-2 bg-gray-800 border border-gray-700 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div className="flex space-x-2 pt-4">
+                <button
+                  onClick={handleBanUser}
+                  disabled={!banReason}
+                  className="flex-1 px-4 py-2 bg-red-600 hover:bg-red-700 disabled:bg-gray-700 disabled:text-gray-500 text-white rounded-lg transition-colors"
+                >
+                  Confirmar Ban
+                </button>
+                <button
+                  onClick={() => {
+                    setShowBanModal(false);
+                    setBanningUser(null);
+                    setBanReason('');
+                  }}
+                  className="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white rounded-lg transition-colors"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -10,6 +10,7 @@ import {
   doc,
   addDoc,
   updateDoc,
+  deleteDoc,
   getDoc,
   getDocs,
   query,
@@ -39,6 +40,13 @@ export type NotificationType =
   | 'new_message'               // Nova mensagem no chat
   | 'payment_received'          // Profissional: pagamento recebido
   | 'payment_pending'           // Cliente: pagamento pendente
+  | 'payment_refunded'          // Cliente: pagamento reembolsado
+  | 'dispute_opened'            // Disputa aberta
+  | 'dispute_responded'         // Disputa respondida
+  | 'dispute_resolved'          // Disputa resolvida
+  | 'referral_received'         // Nova indicação recebida
+  | 'referral_completed'        // Indicação completada
+  | 'referral_rewarded'         // Recompensa por indicação creditada
   | 'admin_message'             // Mensagem do admin
   | 'system_update';            // Atualização do sistema
 
@@ -87,6 +95,64 @@ export async function createNotification(data: {
       createdAt: serverTimestamp()
     });
 
+    // 🔔 ENVIAR PUSH NOTIFICATION (async, não bloquear)
+    if (data.priority === 'high' || data.type === 'new_message' || data.type === 'proposal_accepted' || data.type === 'service_started') {
+      try {
+        const { sendPushNotification } = await import('@/services/pushNotifications');
+        await sendPushNotification(data.userId, {
+          title: data.title,
+          body: data.message,
+          data: {
+            notificationId: notificationRef.id,
+            type: data.type,
+            ...(data.data || {}),
+          },
+          click_action: data.data?.link || '/',
+        });
+        
+        // Marcar como push enviada
+        await updateDoc(notificationRef, {
+          isPush: true,
+        });
+      } catch (pushError) {
+        console.warn('⚠️ Erro ao enviar push notification (não crítico):', pushError);
+        // Não falhar se push não for enviado
+      }
+    }
+
+    // 📱 ENVIAR WHATSAPP PARA NOTIFICAÇÕES CRÍTICAS (async, não bloquear)
+    if (data.priority === 'high' && (data.type === 'service_scheduled' || data.type === 'service_started' || data.type === 'service_completed' || data.type === 'payment_received' || data.type === 'dispute_opened')) {
+      try {
+        // Buscar telefone do usuário
+        const userDoc = await getDoc(doc(db, 'users', data.userId));
+        if (userDoc.exists()) {
+          const userData = userDoc.data();
+          const phoneNumber = userData.phone || userData.phoneNumber;
+          
+          if (phoneNumber) {
+            const { sendCriticalWhatsAppNotification } = await import('@/services/whatsapp');
+            await sendCriticalWhatsAppNotification(
+              phoneNumber,
+              data.type as any,
+              {
+                ...(data.data || {}),
+                serviceTitle: data.data?.serviceTitle || data.title,
+                professionalName: data.data?.professionalName,
+                amount: data.data?.amount,
+                date: data.data?.date,
+                time: data.data?.time,
+                reason: data.data?.reason,
+                link: data.data?.link || 'https://ajeitaki.com',
+              }
+            );
+          }
+        }
+      } catch (whatsappError) {
+        console.warn('⚠️ Erro ao enviar WhatsApp (não crítico):', whatsappError);
+        // Não falhar se WhatsApp não for enviado
+      }
+    }
+
     console.log('✅ Notificação criada:', notificationRef.id);
     return notificationRef.id;
   } catch (error) {
@@ -103,19 +169,27 @@ export async function getUserNotifications(
   limitCount: number = 50
 ): Promise<Notification[]> {
   try {
+    // Query simplificada - apenas where, sem orderBy para evitar índice composto
     const notificationsQuery = query(
       collection(db, 'notifications'),
-      where('userId', '==', userId),
-      orderBy('createdAt', 'desc'),
-      limit(limitCount)
+      where('userId', '==', userId)
     );
 
     const snapshot = await getDocs(notificationsQuery);
     
-    return snapshot.docs.map(doc => ({
+    const notifications = snapshot.docs.map(doc => ({
       id: doc.id,
       ...doc.data()
     })) as Notification[];
+    
+    // Ordenar no cliente por createdAt (mais recente primeiro)
+    notifications.sort((a, b) => {
+      const aTime = a.createdAt?.toMillis?.() || a.createdAt || 0;
+      const bTime = b.createdAt?.toMillis?.() || b.createdAt || 0;
+      return bTime - aTime; // Descendente
+    });
+    
+    return notifications.slice(0, limitCount);
   } catch (error) {
     console.error('❌ Erro ao buscar notificações:', error);
     throw error;
@@ -195,10 +269,7 @@ export async function getUnreadCount(userId: string): Promise<number> {
 export async function deleteNotification(notificationId: string): Promise<void> {
   try {
     const notificationRef = doc(db, 'notifications', notificationId);
-    await updateDoc(notificationRef, {
-      isRead: true,
-      readAt: serverTimestamp()
-    });
+    await deleteDoc(notificationRef);
 
     console.log('✅ Notificação deletada:', notificationId);
   } catch (error) {
@@ -218,11 +289,10 @@ export function listenToUserNotifications(
   userId: string,
   callback: (notifications: Notification[]) => void
 ): Unsubscribe {
+  // Query simplificada - apenas where, sem orderBy para evitar índice composto
   const notificationsQuery = query(
     collection(db, 'notifications'),
-    where('userId', '==', userId),
-    orderBy('createdAt', 'desc'),
-    limit(50)
+    where('userId', '==', userId)
   );
 
   return onSnapshot(notificationsQuery, (snapshot) => {
@@ -230,8 +300,18 @@ export function listenToUserNotifications(
       id: doc.id,
       ...doc.data()
     })) as Notification[];
+    
+    // Ordenar no cliente por createdAt (mais recente primeiro)
+    notifications.sort((a, b) => {
+      const aTime = a.createdAt?.toMillis?.() || a.createdAt || 0;
+      const bTime = b.createdAt?.toMillis?.() || b.createdAt || 0;
+      return bTime - aTime; // Descendente
+    });
 
-    callback(notifications);
+    callback(notifications.slice(0, 50)); // Limitar a 50 no cliente
+  }, (error) => {
+    // Silenciar erros de índice - não bloquear a UI
+    console.warn('⚠️ Erro no listener de notificações (índice pode estar sendo criado):', error.message);
   });
 }
 
@@ -369,31 +449,45 @@ export async function broadcastNotification(data: {
   priority?: 'low' | 'medium' | 'high';
 }): Promise<void> {
   try {
-    // Buscar todos os usuários do tipo especificado
-    let usersQuery;
-    
-    if (data.userType === 'all') {
-      usersQuery = query(collection(db, 'users'));
-    } else {
-      usersQuery = query(
-        collection(db, 'users'),
-        where('role', '==', data.userType)
-      );
+    const notifications: Promise<string>[] = [];
+
+    // 🔥 BUSCAR CLIENTES
+    if (data.userType === 'all' || data.userType === 'client') {
+      const clientsQuery = query(collection(db, 'users'));
+      const clientsSnapshot = await getDocs(clientsQuery);
+      
+      clientsSnapshot.docs.forEach(doc => {
+        notifications.push(
+          createNotification({
+            userId: doc.id,
+            userType: 'client',
+            type: 'admin_message',
+            title: data.title,
+            message: data.message,
+            priority: data.priority || 'medium'
+          })
+        );
+      });
     }
 
-    const snapshot = await getDocs(usersQuery);
-    
-    // Criar notificação para cada usuário
-    const notifications = snapshot.docs.map(doc =>
-      createNotification({
-        userId: doc.id,
-        userType: doc.data().role || 'client',
-        type: 'admin_message',
-        title: data.title,
-        message: data.message,
-        priority: data.priority || 'medium'
-      })
-    );
+    // 🔥 BUSCAR PROFISSIONAIS
+    if (data.userType === 'all' || data.userType === 'professional') {
+      const professionalsQuery = query(collection(db, 'professionals'));
+      const professionalsSnapshot = await getDocs(professionalsQuery);
+      
+      professionalsSnapshot.docs.forEach(doc => {
+        notifications.push(
+          createNotification({
+            userId: doc.id,
+            userType: 'professional',
+            type: 'admin_message',
+            title: data.title,
+            message: data.message,
+            priority: data.priority || 'medium'
+          })
+        );
+      });
+    }
 
     await Promise.all(notifications);
 

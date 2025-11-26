@@ -190,9 +190,9 @@ export default function ProfessionalLandingPage() {
             <div>
               <h4 className="text-white font-semibold mb-4">Suporte</h4>
               <ul className="space-y-2 text-white/90 text-sm">
-                <li><a href="/suporte" className="hover:text-white transition">Central de Ajuda</a></li>
-                <li><a href="#" className="hover:text-white transition">Termos de Uso</a></li>
-                <li><a href="#" className="hover:text-white transition">Privacidade</a></li>
+                <li><Link href="/suporte" className="hover:text-white transition">Central de Ajuda</Link></li>
+                <li><Link href="/termos-de-uso" className="hover:text-white transition">Termos de Uso</Link></li>
+                <li><Link href="/politica-de-privacidade" className="hover:text-white transition">Política de Privacidade</Link></li>
               </ul>
             </div>
           </div>

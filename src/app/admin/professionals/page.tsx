@@ -1,13 +1,14 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { collection, query, getDocs, doc, updateDoc, deleteDoc, orderBy, where } from 'firebase/firestore';
+import { collection, query, getDocs, doc, updateDoc, deleteDoc, orderBy, where, serverTimestamp } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import Link from 'next/link';
 import {
   Award, Search, Filter, Eye, Edit, Trash2, UserCheck, UserX, 
   Ban, Unlock, ArrowLeft, CheckCircle, AlertTriangle, Star,
-  Calendar, Mail, Phone, MapPin, Briefcase, Activity, Plus, X
+  Calendar, Mail, Phone, MapPin, Briefcase, Activity, Plus, X,
+  FileText, Download, XCircle, Shield
 } from 'lucide-react';
 
 interface Professional {
@@ -16,6 +17,7 @@ interface Professional {
   email: string;
   phone?: string;
   cpf?: string;
+  cnpj?: string;
   address?: string;
   profession: string;
   experience?: string;
@@ -29,6 +31,14 @@ interface Professional {
   reviewsCount: number;
   available: boolean;
   photos?: any[];
+  documents?: {
+    cpf?: string;
+    cnpj?: string;
+    rg?: string;
+    addressProof?: string;
+  };
+  verificationStatus?: 'pending' | 'approved' | 'rejected';
+  verificationRequestedAt?: any;
 }
 
 export default function AdminProfessionals() {
@@ -73,12 +83,63 @@ export default function AdminProfessionals() {
     }
   };
 
-  const verifyProfessional = async (professionalId: string) => {
+  const verifyProfessional = async (professionalId: string, adminId?: string) => {
     try {
-      await updateDoc(doc(db, 'users', professionalId), { verified: true });
-      setProfessionals(professionals.map(p => p.id === professionalId ? { ...p, verified: true } : p));
+      const updateData: any = { 
+        verified: true,
+        verificationStatus: 'approved',
+        verifiedAt: serverTimestamp()
+      };
+      
+      if (adminId) {
+        updateData.verifiedBy = adminId;
+      }
+      
+      await updateDoc(doc(db, 'users', professionalId), updateData);
+      
+      // Notificar o profissional
+      const { createNotification } = await import('@/services/notifications');
+      await createNotification({
+        userId: professionalId,
+        userType: 'professional',
+        type: 'system_update',
+        title: '✅ Perfil Verificado!',
+        message: 'Seu perfil profissional foi verificado e aprovado pelo admin. Agora você tem o selo de verificado!',
+        priority: 'high'
+      });
+      
+      setProfessionals(professionals.map(p => p.id === professionalId ? { ...p, verified: true, verificationStatus: 'approved' } : p));
+      alert('✅ Profissional verificado com sucesso!');
     } catch (error) {
       console.error('Erro ao verificar profissional:', error);
+      alert('Erro ao verificar profissional. Tente novamente.');
+    }
+  };
+
+  const rejectVerification = async (professionalId: string, reason?: string) => {
+    try {
+      await updateDoc(doc(db, 'users', professionalId), { 
+        verificationStatus: 'rejected',
+        verificationRejectedAt: serverTimestamp(),
+        verificationRejectionReason: reason || 'Documentos não atendem aos requisitos'
+      });
+      
+      // Notificar o profissional
+      const { createNotification } = await import('@/services/notifications');
+      await createNotification({
+        userId: professionalId,
+        userType: 'professional',
+        type: 'system_update',
+        title: '⚠️ Verificação Rejeitada',
+        message: reason || 'Sua solicitação de verificação foi rejeitada. Por favor, revise seus documentos e tente novamente.',
+        priority: 'high'
+      });
+      
+      setProfessionals(professionals.map(p => p.id === professionalId ? { ...p, verificationStatus: 'rejected' } : p));
+      alert('Verificação rejeitada. O profissional foi notificado.');
+    } catch (error) {
+      console.error('Erro ao rejeitar verificação:', error);
+      alert('Erro ao rejeitar verificação. Tente novamente.');
     }
   };
 
@@ -265,14 +326,41 @@ export default function AdminProfessionals() {
               <h4 className="text-lg font-semibold text-white mb-4">Ações</h4>
               
               <div className="space-y-3">
-                {!professional.verified && (
-                  <button 
-                    onClick={() => verifyProfessional(professional.id)}
-                    className="w-full flex items-center space-x-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg"
-                  >
-                    <UserCheck className="h-4 w-4" />
-                    <span>Verificar</span>
-                  </button>
+                {!professional.verified && professional.documents && Object.keys(professional.documents).length > 0 && (
+                  <>
+                    <button 
+                      onClick={() => {
+                        if (confirm('Deseja aprovar a verificação deste profissional?')) {
+                          verifyProfessional(professional.id);
+                        }
+                      }}
+                      className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg"
+                    >
+                      <UserCheck className="h-4 w-4" />
+                      <span>Aprovar Verificação</span>
+                    </button>
+                    
+                    <button 
+                      onClick={() => {
+                        const reason = prompt('Motivo da rejeição (opcional):');
+                        if (reason !== null) {
+                          rejectVerification(professional.id, reason || undefined);
+                        }
+                      }}
+                      className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg"
+                    >
+                      <XCircle className="h-4 w-4" />
+                      <span>Rejeitar Verificação</span>
+                    </button>
+                  </>
+                )}
+                
+                {!professional.verified && (!professional.documents || Object.keys(professional.documents).length === 0) && (
+                  <div className="p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
+                    <p className="text-yellow-400 text-xs text-center">
+                      Nenhum documento enviado
+                    </p>
+                  </div>
                 )}
                 
                 {professional.status === 'active' ? (
@@ -302,6 +390,110 @@ export default function AdminProfessionals() {
                 </button>
               </div>
             </div>
+
+            {/* Documents for Verification */}
+            {professional.documents && Object.keys(professional.documents).length > 0 && (
+              <div className="bg-gray-800/30 rounded-xl p-4">
+                <h4 className="text-lg font-semibold text-white mb-4 flex items-center gap-2">
+                  <Shield className="h-5 w-5 text-blue-400" />
+                  Documentos para Verificação
+                </h4>
+                <div className="space-y-3">
+                  {professional.documents.cpf && (
+                    <div className="flex items-center justify-between p-3 bg-gray-700/30 rounded-lg">
+                      <div className="flex items-center gap-3">
+                        <FileText className="h-5 w-5 text-blue-400" />
+                        <div>
+                          <p className="text-white font-medium">CPF</p>
+                          <p className="text-gray-400 text-xs">Documento de identificação</p>
+                        </div>
+                      </div>
+                      <a 
+                        href={professional.documents.cpf} 
+                        target="_blank" 
+                        rel="noopener noreferrer"
+                        className="p-2 bg-blue-600 hover:bg-blue-700 rounded-lg text-white"
+                        title="Visualizar documento"
+                      >
+                        <Download className="h-4 w-4" />
+                      </a>
+                    </div>
+                  )}
+                  
+                  {professional.documents.cnpj && (
+                    <div className="flex items-center justify-between p-3 bg-gray-700/30 rounded-lg">
+                      <div className="flex items-center gap-3">
+                        <FileText className="h-5 w-5 text-blue-400" />
+                        <div>
+                          <p className="text-white font-medium">CNPJ</p>
+                          <p className="text-gray-400 text-xs">Documento empresarial</p>
+                        </div>
+                      </div>
+                      <a 
+                        href={professional.documents.cnpj} 
+                        target="_blank" 
+                        rel="noopener noreferrer"
+                        className="p-2 bg-blue-600 hover:bg-blue-700 rounded-lg text-white"
+                        title="Visualizar documento"
+                      >
+                        <Download className="h-4 w-4" />
+                      </a>
+                    </div>
+                  )}
+                  
+                  {professional.documents.rg && (
+                    <div className="flex items-center justify-between p-3 bg-gray-700/30 rounded-lg">
+                      <div className="flex items-center gap-3">
+                        <FileText className="h-5 w-5 text-blue-400" />
+                        <div>
+                          <p className="text-white font-medium">RG</p>
+                          <p className="text-gray-400 text-xs">Registro Geral</p>
+                        </div>
+                      </div>
+                      <a 
+                        href={professional.documents.rg} 
+                        target="_blank" 
+                        rel="noopener noreferrer"
+                        className="p-2 bg-blue-600 hover:bg-blue-700 rounded-lg text-white"
+                        title="Visualizar documento"
+                      >
+                        <Download className="h-4 w-4" />
+                      </a>
+                    </div>
+                  )}
+                  
+                  {professional.documents.addressProof && (
+                    <div className="flex items-center justify-between p-3 bg-gray-700/30 rounded-lg">
+                      <div className="flex items-center gap-3">
+                        <FileText className="h-5 w-5 text-blue-400" />
+                        <div>
+                          <p className="text-white font-medium">Comprovante de Endereço</p>
+                          <p className="text-gray-400 text-xs">Comprovante residencial</p>
+                        </div>
+                      </div>
+                      <a 
+                        href={professional.documents.addressProof} 
+                        target="_blank" 
+                        rel="noopener noreferrer"
+                        className="p-2 bg-blue-600 hover:bg-blue-700 rounded-lg text-white"
+                        title="Visualizar documento"
+                      >
+                        <Download className="h-4 w-4" />
+                      </a>
+                    </div>
+                  )}
+                </div>
+                
+                {professional.verificationStatus === 'pending' && (
+                  <div className="mt-4 p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
+                    <p className="text-yellow-400 text-sm flex items-center gap-2">
+                      <AlertTriangle className="h-4 w-4" />
+                      Aguardando verificação
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Photos */}
             {professional.photos && professional.photos.length > 0 && (

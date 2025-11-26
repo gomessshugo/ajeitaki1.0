@@ -119,13 +119,16 @@ export async function createPayment(data: {
   clientId: string;
   professionalId: string;
   amount: number;
+  originalAmount?: number; // Valor original antes do desconto
+  couponCode?: string;
+  couponDiscount?: number;
   method: PaymentMethod;
   gateway?: 'stripe' | 'mercadopago' | 'internal';
 }): Promise<string> {
   try {
     const amounts = calculatePaymentAmounts(data.amount);
 
-    const paymentRef = await addDoc(collection(db, 'payments'), {
+    const paymentData: any = {
       serviceRequestId: data.serviceRequestId,
       proposalId: data.proposalId,
       clientId: data.clientId,
@@ -137,7 +140,20 @@ export async function createPayment(data: {
       gateway: data.gateway || 'internal',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
-    });
+    };
+    
+    // Adicionar dados do cupom se houver
+    if (data.originalAmount) {
+      paymentData.originalAmount = data.originalAmount;
+    }
+    if (data.couponCode) {
+      paymentData.couponCode = data.couponCode;
+    }
+    if (data.couponDiscount) {
+      paymentData.couponDiscount = data.couponDiscount;
+    }
+    
+    const paymentRef = await addDoc(collection(db, 'payments'), paymentData);
 
     console.log('✅ Pagamento criado:', paymentRef.id);
     return paymentRef.id;
@@ -350,6 +366,148 @@ export async function releasePaymentToProfessional(paymentId: string, adminId: s
 }
 
 /**
+ * 🔥 REEMBOLSAR PAGAMENTO AO CLIENTE (em caso de disputa resolvida a favor do cliente)
+ */
+export async function refundPayment(
+  paymentId: string,
+  adminId: string,
+  reason?: string
+): Promise<void> {
+  try {
+    await runTransaction(db, async (transaction) => {
+      // Buscar pagamento
+      const paymentRef = doc(db, 'payments', paymentId);
+      const paymentDoc = await transaction.get(paymentRef);
+
+      if (!paymentDoc.exists()) {
+        throw new Error('Pagamento não encontrado');
+      }
+
+      const payment = paymentDoc.data() as Payment;
+
+      // Verificar se pode ser reembolsado
+      if (payment.status === 'refunded') {
+        throw new Error('Este pagamento já foi reembolsado');
+      }
+
+      if (payment.status === 'completed') {
+        // Se já foi liberado para o profissional, debitar da carteira dele
+        const professionalWalletRef = doc(db, 'wallets', payment.professionalId);
+        const professionalWalletDoc = await transaction.get(professionalWalletRef);
+
+        if (professionalWalletDoc.exists()) {
+          const professionalBalance = professionalWalletDoc.data().balance || 0;
+          const newBalance = Math.max(0, professionalBalance - payment.professionalAmount);
+          
+          transaction.update(professionalWalletRef, {
+            balance: newBalance,
+            updatedAt: serverTimestamp()
+          });
+
+          // Registrar transação de débito para o profissional
+          const professionalDebitRef = doc(collection(db, 'transactions'));
+          transaction.set(professionalDebitRef, {
+            userId: payment.professionalId,
+            type: 'saida',
+            amount: payment.professionalAmount,
+            description: `Reembolso do serviço #${payment.serviceRequestId.substring(0, 8)}...${reason ? ` - ${reason}` : ''}`,
+            status: 'concluida',
+            category: 'reembolso',
+            relatedId: paymentId,
+            relatedType: 'payment',
+            createdAt: serverTimestamp()
+          });
+        }
+      }
+
+      // 🔥 CREDITAR NA CARTEIRA DO CLIENTE
+      const clientWalletRef = doc(db, 'wallets', payment.clientId);
+      const clientWalletDoc = await transaction.get(clientWalletRef);
+
+      if (clientWalletDoc.exists()) {
+        const clientBalance = clientWalletDoc.data().balance || 0;
+        transaction.update(clientWalletRef, {
+          balance: clientBalance + payment.amount,
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        // Criar carteira se não existir
+        transaction.set(clientWalletRef, {
+          userId: payment.clientId,
+          balance: payment.amount,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
+
+      // Registrar transação de crédito para o cliente
+      const clientCreditRef = doc(collection(db, 'transactions'));
+      transaction.set(clientCreditRef, {
+        userId: payment.clientId,
+        type: 'entrada',
+        amount: payment.amount,
+        description: `Reembolso do serviço #${payment.serviceRequestId.substring(0, 8)}...${reason ? ` - ${reason}` : ''}`,
+        status: 'concluida',
+        category: 'reembolso',
+        relatedId: paymentId,
+        relatedType: 'payment',
+        createdAt: serverTimestamp()
+      });
+
+      // Atualizar status do pagamento para "refunded"
+      transaction.update(paymentRef, {
+        status: 'refunded',
+        refundedAt: serverTimestamp(),
+        refundedBy: adminId,
+        refundReason: reason || 'Disputa resolvida a favor do cliente',
+        updatedAt: serverTimestamp()
+      });
+
+      // Atualizar transações relacionadas
+      const relatedTransactionsQuery = query(
+        collection(db, 'transactions'),
+        where('relatedId', '==', paymentId)
+      );
+      const relatedTransactionsSnapshot = await getDocs(relatedTransactionsQuery);
+      relatedTransactionsSnapshot.forEach((txDoc) => {
+        transaction.update(txDoc.ref, {
+          status: 'cancelada',
+          updatedAt: serverTimestamp()
+        });
+      });
+    });
+
+    // Notificar cliente
+    const paymentDoc = await getDoc(doc(db, 'payments', paymentId));
+    const payment = paymentDoc.data() as Payment;
+    
+    try {
+      const { createNotification } = await import('@/services/notifications');
+      await createNotification({
+        userId: payment.clientId,
+        userType: 'client',
+        type: 'payment_refunded',
+        title: '💰 Reembolso Aprovado',
+        message: `Seu reembolso de R$ ${payment.amount.toFixed(2).replace('.', ',')} foi aprovado e creditado em sua carteira.`,
+        priority: 'high',
+        data: {
+          paymentId,
+          serviceRequestId: payment.serviceRequestId,
+          amount: payment.amount
+        }
+      });
+    } catch (notifError) {
+      console.error('⚠️ Erro ao criar notificação:', notifError);
+    }
+
+    console.log('✅ Pagamento reembolsado ao cliente com sucesso');
+  } catch (error) {
+    console.error('❌ Erro ao reembolsar pagamento:', error);
+    throw error;
+  }
+}
+
+/**
  * Processar pagamento com carteira interna (DEPRECATED - usar holdPayment + releasePaymentToProfessional)
  * Mantido para compatibilidade, mas não deve ser usado para novos pagamentos
  */
@@ -555,6 +713,98 @@ export async function getProfessionalWithdrawals(professionalId: string): Promis
     })) as Withdrawal[];
   } catch (error) {
     console.error('❌ Erro ao buscar saques:', error);
+    throw error;
+  }
+}
+
+/**
+ * 🔥 Buscar ganhos do mês do profissional
+ */
+export async function getProfessionalMonthlyEarnings(
+  professionalId: string,
+  year?: number,
+  month?: number
+): Promise<{
+  received: number;
+  pending: number;
+  total: number;
+  previousMonth: {
+    received: number;
+    pending: number;
+    total: number;
+  };
+}> {
+  try {
+    const now = new Date();
+    const currentYear = year || now.getFullYear();
+    const currentMonth = month !== undefined ? month : now.getMonth();
+    
+    // Primeiro e último dia do mês atual
+    const firstDayCurrent = new Date(currentYear, currentMonth, 1);
+    const lastDayCurrent = new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999);
+    
+    // Primeiro e último dia do mês anterior
+    const firstDayPrevious = new Date(currentYear, currentMonth - 1, 1);
+    const lastDayPrevious = new Date(currentYear, currentMonth, 0, 23, 59, 59, 999);
+    
+    // Buscar todos os pagamentos do profissional
+    const paymentsQuery = query(
+      collection(db, 'payments'),
+      where('professionalId', '==', professionalId)
+    );
+    
+    const snapshot = await getDocs(paymentsQuery);
+    const allPayments = snapshot.docs.map(doc => ({
+      id: doc.id,
+      ...doc.data()
+    })) as Payment[];
+    
+    // Filtrar pagamentos do mês atual
+    const currentMonthPayments = allPayments.filter(payment => {
+      const paymentDate = payment.createdAt?.toDate ? payment.createdAt.toDate() : new Date(payment.createdAt);
+      return paymentDate >= firstDayCurrent && paymentDate <= lastDayCurrent;
+    });
+    
+    // Filtrar pagamentos do mês anterior
+    const previousMonthPayments = allPayments.filter(payment => {
+      const paymentDate = payment.createdAt?.toDate ? payment.createdAt.toDate() : new Date(payment.createdAt);
+      return paymentDate >= firstDayPrevious && paymentDate <= lastDayPrevious;
+    });
+    
+    // Calcular totais do mês atual
+    const received = currentMonthPayments
+      .filter(p => p.status === 'completed')
+      .reduce((sum, p) => sum + (p.professionalAmount || 0), 0);
+    
+    const pending = currentMonthPayments
+      .filter(p => p.status === 'held' || p.status === 'client_confirmed' || p.status === 'processing')
+      .reduce((sum, p) => sum + (p.professionalAmount || 0), 0);
+    
+    const total = received + pending;
+    
+    // Calcular totais do mês anterior
+    const previousReceived = previousMonthPayments
+      .filter(p => p.status === 'completed')
+      .reduce((sum, p) => sum + (p.professionalAmount || 0), 0);
+    
+    const previousPending = previousMonthPayments
+      .filter(p => p.status === 'held' || p.status === 'client_confirmed' || p.status === 'processing')
+      .reduce((sum, p) => sum + (p.professionalAmount || 0), 0);
+    
+    const previousTotal = previousReceived + previousPending;
+    
+    return {
+      received,
+      pending,
+      total,
+      previousMonth: {
+        received: previousReceived,
+        pending: previousPending,
+        total: previousTotal
+      }
+    };
+  } catch (error) {
+    console.error('❌ Erro ao buscar ganhos mensais:', error);
     throw error;
   }
 }

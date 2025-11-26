@@ -86,6 +86,23 @@ export async function createReview(data: CreateReviewData): Promise<string> {
     // Atualizar rating médio do reviewee
     await updateUserRating(data.revieweeId, data.revieweeType);
 
+    // 🔥 CRIAR NOTIFICAÇÃO PARA O AVALIADO
+    try {
+      const { createNotification } = await import('@/services/notifications');
+      await createNotification({
+        userId: data.revieweeId,
+        userType: data.revieweeType,
+        type: 'system_update',
+        title: '⭐ Nova Avaliação Recebida!',
+        message: `${data.reviewerName} avaliou você com ${data.rating} estrelas${data.comment ? ': ' + data.comment.substring(0, 50) + '...' : ''}`,
+        data: { reviewId: reviewRef.id, serviceRequestId: data.serviceRequestId },
+        priority: 'medium'
+      });
+    } catch (notifError) {
+      console.warn('⚠️ Erro ao criar notificação de avaliação:', notifError);
+      // Não falhar se a notificação não for criada
+    }
+
     console.log('✅ Avaliação criada:', reviewRef.id);
     return reviewRef.id;
   } catch (error) {

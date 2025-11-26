@@ -7,7 +7,7 @@ import Link from 'next/link';
 import {
   BarChart3, TrendingUp, TrendingDown, DollarSign, Users, 
   Briefcase, Star, Calendar, ArrowLeft, Download, RefreshCw,
-  Activity, Award, Clock, Target, PieChart, LineChart
+  Activity, Award, Clock, Target, PieChart, LineChart, FileText, FileSpreadsheet
 } from 'lucide-react';
 
 interface ReportStats {
@@ -58,6 +58,7 @@ export default function AdminReports() {
   const [categoryData, setCategoryData] = useState<CategoryData[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedPeriod, setSelectedPeriod] = useState('last30days');
+  const [showExportMenu, setShowExportMenu] = useState(false);
 
   useEffect(() => {
     loadReportData();
@@ -140,7 +141,227 @@ export default function AdminReports() {
     }
   };
 
-  const exportReport = () => {
+  const exportToPDF = async () => {
+    try {
+      const { jsPDF } = await import('jspdf');
+      const doc = new jsPDF();
+      
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const margin = 14;
+      let yPos = 20;
+      const lineHeight = 7;
+      
+      // Título
+      doc.setFontSize(20);
+      doc.setTextColor(255, 107, 53);
+      doc.text('Relatório AjeitaKi', pageWidth / 2, yPos, { align: 'center' });
+      yPos += 10;
+      
+      doc.setFontSize(12);
+      doc.setTextColor(0, 0, 0);
+      doc.text(`Gerado em: ${new Date().toLocaleDateString('pt-BR')}`, pageWidth / 2, yPos, { align: 'center' });
+      yPos += 15;
+      
+      // Estatísticas Principais
+      doc.setFontSize(16);
+      doc.setTextColor(255, 107, 53);
+      doc.text('Estatísticas Principais', margin, yPos);
+      yPos += 10;
+      
+      doc.setFontSize(11);
+      doc.setTextColor(0, 0, 0);
+      
+      const statsRows = [
+        ['Total de Usuários', stats.totalUsers.toString()],
+        ['Profissionais', stats.totalProfessionals.toString()],
+        ['Clientes', stats.totalClients.toString()],
+        ['Trabalhos Totais', stats.totalJobs.toString()],
+        ['Trabalhos Concluídos', stats.completedJobs.toString()],
+        ['Trabalhos Cancelados', stats.cancelledJobs.toString()],
+        ['Receita Total', `R$ ${stats.totalRevenue.toFixed(2)}`],
+        ['Valor Médio por Trabalho', `R$ ${stats.averageJobValue.toFixed(2)}`],
+        ['Avaliação Média', stats.averageRating.toFixed(1)],
+        ['Crescimento Mensal', `${stats.monthlyGrowth.toFixed(1)}%`],
+        ['Usuários Ativos Diários', stats.dailyActiveUsers.toString()],
+        ['Taxa de Conversão', `${stats.conversionRate.toFixed(1)}%`]
+      ];
+      
+      // Cabeçalho da tabela
+      doc.setFillColor(255, 107, 53);
+      doc.rect(margin, yPos - 5, pageWidth - 2 * margin, lineHeight + 2, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(11);
+      doc.setFont(undefined, 'bold');
+      doc.text('Métrica', margin + 2, yPos + 2);
+      doc.text('Valor', pageWidth - margin - 50, yPos + 2);
+      yPos += lineHeight + 5;
+      
+      // Linhas da tabela
+      doc.setTextColor(0, 0, 0);
+      doc.setFont(undefined, 'normal');
+      statsRows.forEach(([label, value]) => {
+        if (yPos > pageHeight - 20) {
+          doc.addPage();
+          yPos = 20;
+        }
+        doc.text(label, margin + 2, yPos);
+        doc.text(value, pageWidth - margin - 50, yPos);
+        yPos += lineHeight;
+      });
+      
+      yPos += 10;
+      
+      // Dados Mensais
+      if (monthlyData.length > 0) {
+        if (yPos > pageHeight - 50) {
+          doc.addPage();
+          yPos = 20;
+        }
+        
+        doc.setFontSize(16);
+        doc.setTextColor(255, 107, 53);
+        doc.text('Crescimento Mensal', margin, yPos);
+        yPos += 10;
+        
+        // Cabeçalho
+        doc.setFillColor(255, 107, 53);
+        doc.rect(margin, yPos - 5, pageWidth - 2 * margin, lineHeight + 2, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFont(undefined, 'bold');
+        doc.text('Mês', margin + 2, yPos + 2);
+        doc.text('Usuários', margin + 50, yPos + 2);
+        doc.text('Trabalhos', margin + 90, yPos + 2);
+        doc.text('Receita', pageWidth - margin - 50, yPos + 2);
+        yPos += lineHeight + 5;
+        
+        doc.setTextColor(0, 0, 0);
+        doc.setFont(undefined, 'normal');
+        monthlyData.forEach(item => {
+          if (yPos > pageHeight - 20) {
+            doc.addPage();
+            yPos = 20;
+          }
+          doc.text(item.month, margin + 2, yPos);
+          doc.text(item.users.toString(), margin + 50, yPos);
+          doc.text(item.jobs.toString(), margin + 90, yPos);
+          doc.text(`R$ ${item.revenue.toFixed(2)}`, pageWidth - margin - 50, yPos);
+          yPos += lineHeight;
+        });
+        
+        yPos += 10;
+      }
+      
+      // Dados por Categoria
+      if (categoryData.length > 0) {
+        if (yPos > pageHeight - 50) {
+          doc.addPage();
+          yPos = 20;
+        }
+        
+        doc.setFontSize(16);
+        doc.setTextColor(255, 107, 53);
+        doc.text('Dados por Categoria', margin, yPos);
+        yPos += 10;
+        
+        // Cabeçalho
+        doc.setFillColor(255, 107, 53);
+        doc.rect(margin, yPos - 5, pageWidth - 2 * margin, lineHeight + 2, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFont(undefined, 'bold');
+        doc.text('Categoria', margin + 2, yPos + 2);
+        doc.text('Qtd', margin + 80, yPos + 2);
+        doc.text('Receita', margin + 110, yPos + 2);
+        doc.text('%', pageWidth - margin - 20, yPos + 2);
+        yPos += lineHeight + 5;
+        
+        doc.setTextColor(0, 0, 0);
+        doc.setFont(undefined, 'normal');
+        categoryData.forEach(item => {
+          if (yPos > pageHeight - 20) {
+            doc.addPage();
+            yPos = 20;
+          }
+          doc.text(item.category, margin + 2, yPos);
+          doc.text(item.count.toString(), margin + 80, yPos);
+          doc.text(`R$ ${item.revenue.toFixed(2)}`, margin + 110, yPos);
+          doc.text(`${item.percentage.toFixed(1)}%`, pageWidth - margin - 20, yPos);
+          yPos += lineHeight;
+        });
+      }
+      
+      // Salvar PDF
+      const fileName = `ajeitaki-report-${new Date().toISOString().split('T')[0]}.pdf`;
+      doc.save(fileName);
+      setShowExportMenu(false);
+    } catch (error) {
+      console.error('Erro ao exportar PDF:', error);
+      alert('Erro ao exportar PDF. Tente novamente.');
+    }
+  };
+
+  const exportToExcel = async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const xlsx = XLSX.default || XLSX;
+      
+      // Criar workbook
+      const wb = xlsx.utils.book_new();
+      
+      // Planilha 1: Estatísticas
+      const statsSheet = [
+        ['Métrica', 'Valor'],
+        ['Total de Usuários', stats.totalUsers],
+        ['Profissionais', stats.totalProfessionals],
+        ['Clientes', stats.totalClients],
+        ['Trabalhos Totais', stats.totalJobs],
+        ['Trabalhos Concluídos', stats.completedJobs],
+        ['Trabalhos Cancelados', stats.cancelledJobs],
+        ['Receita Total', stats.totalRevenue],
+        ['Valor Médio por Trabalho', stats.averageJobValue],
+        ['Avaliação Média', stats.averageRating],
+        ['Crescimento Mensal (%)', stats.monthlyGrowth],
+        ['Usuários Ativos Diários', stats.dailyActiveUsers],
+        ['Taxa de Conversão (%)', stats.conversionRate]
+      ];
+      const ws1 = xlsx.utils.aoa_to_sheet(statsSheet);
+      xlsx.utils.book_append_sheet(wb, ws1, 'Estatísticas');
+      
+      // Planilha 2: Dados Mensais
+      if (monthlyData.length > 0) {
+        const monthlySheet = [
+          ['Mês', 'Usuários', 'Trabalhos', 'Receita']
+        ];
+        monthlyData.forEach(item => {
+          monthlySheet.push([item.month, item.users, item.jobs, item.revenue]);
+        });
+        const ws2 = xlsx.utils.aoa_to_sheet(monthlySheet);
+        xlsx.utils.book_append_sheet(wb, ws2, 'Crescimento Mensal');
+      }
+      
+      // Planilha 3: Dados por Categoria
+      if (categoryData.length > 0) {
+        const categorySheet = [
+          ['Categoria', 'Quantidade', 'Receita', 'Percentual (%)']
+        ];
+        categoryData.forEach(item => {
+          categorySheet.push([item.category, item.count, item.revenue, item.percentage]);
+        });
+        const ws3 = xlsx.utils.aoa_to_sheet(categorySheet);
+        xlsx.utils.book_append_sheet(wb, ws3, 'Por Categoria');
+      }
+      
+      // Salvar arquivo
+      const fileName = `ajeitaki-report-${new Date().toISOString().split('T')[0]}.xlsx`;
+      xlsx.writeFile(wb, fileName);
+      setShowExportMenu(false);
+    } catch (error) {
+      console.error('Erro ao exportar Excel:', error);
+      alert('Erro ao exportar Excel. Tente novamente.');
+    }
+  };
+
+  const exportToJSON = () => {
     const reportData = {
       stats,
       monthlyData,
@@ -157,6 +378,7 @@ export default function AdminReports() {
     linkElement.setAttribute('href', dataUri);
     linkElement.setAttribute('download', exportFileDefaultName);
     linkElement.click();
+    setShowExportMenu(false);
   };
 
   if (loading) {
@@ -204,13 +426,41 @@ export default function AdminReports() {
             <span>Atualizar</span>
           </button>
           
-          <button 
-            onClick={exportReport}
-            className="flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-4 py-2"
-          >
-            <Download className="h-4 w-4" />
-            <span>Exportar</span>
-          </button>
+          <div className="relative">
+            <button 
+              onClick={() => setShowExportMenu(!showExportMenu)}
+              className="flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-4 py-2"
+            >
+              <Download className="h-4 w-4" />
+              <span>Exportar</span>
+            </button>
+            
+            {showExportMenu && (
+              <div className="absolute right-0 mt-2 w-48 bg-gray-800 border border-gray-700 rounded-lg shadow-xl z-50">
+                <button
+                  onClick={exportToPDF}
+                  className="w-full flex items-center space-x-2 px-4 py-3 text-left text-white hover:bg-gray-700 rounded-t-lg transition-colors"
+                >
+                  <FileText className="h-4 w-4 text-red-400" />
+                  <span>Exportar PDF</span>
+                </button>
+                <button
+                  onClick={exportToExcel}
+                  className="w-full flex items-center space-x-2 px-4 py-3 text-left text-white hover:bg-gray-700 transition-colors"
+                >
+                  <FileSpreadsheet className="h-4 w-4 text-green-400" />
+                  <span>Exportar Excel</span>
+                </button>
+                <button
+                  onClick={exportToJSON}
+                  className="w-full flex items-center space-x-2 px-4 py-3 text-left text-white hover:bg-gray-700 rounded-b-lg transition-colors"
+                >
+                  <Download className="h-4 w-4 text-blue-400" />
+                  <span>Exportar JSON</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -453,6 +703,14 @@ export default function AdminReports() {
           </div>
         </div>
       </div>
+      
+      {/* Overlay para fechar menu */}
+      {showExportMenu && (
+        <div
+          className="fixed inset-0 z-40"
+          onClick={() => setShowExportMenu(false)}
+        />
+      )}
     </div>
   );
 }

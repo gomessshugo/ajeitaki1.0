@@ -56,8 +56,9 @@ export default function AdminNotifications() {
   const loadNotifications = async () => {
     try {
       setLoading(true);
+      // Carregar do histórico de notificações do admin
       const notificationsQuery = query(
-        collection(db, 'notifications'),
+        collection(db, 'admin_notifications'),
         orderBy('createdAt', 'desc')
       );
       const notificationsSnapshot = await getDocs(notificationsQuery);
@@ -68,6 +69,8 @@ export default function AdminNotifications() {
       setNotifications(notificationsData);
     } catch (error) {
       console.error('Erro ao carregar notificações:', error);
+      // Se a coleção não existir, usar array vazio
+      setNotifications([]);
     } finally {
       setLoading(false);
     }
@@ -75,16 +78,38 @@ export default function AdminNotifications() {
 
   const createNotification = async () => {
     try {
+      if (!formData.title.trim() || !formData.message.trim()) {
+        alert('Por favor, preencha título e mensagem');
+        return;
+      }
+
+      // 🔥 USAR O SERVIÇO DE BROADCAST PARA ENVIAR PARA TODOS OS USUÁRIOS
+      const { broadcastNotification } = await import('@/services/notifications');
+      
+      // Mapear targetType para o formato do serviço
+      const userType = formData.targetType === 'all' 
+        ? 'all' 
+        : formData.targetType === 'users' 
+          ? 'client' 
+          : 'professional';
+
+      await broadcastNotification({
+        userType: userType as 'client' | 'professional' | 'all',
+        title: formData.title,
+        message: formData.message,
+        priority: formData.priority
+      });
+
+      // Também salvar no histórico de notificações do admin
       const notificationData = {
         ...formData,
         createdAt: serverTimestamp(),
-        status: formData.scheduleFor ? 'scheduled' : 'sent',
-        scheduledFor: formData.scheduleFor ? new Date(formData.scheduleFor) : null,
+        status: 'sent' as const,
         readBy: [],
         clickCount: 0
       };
 
-      await addDoc(collection(db, 'notifications'), notificationData);
+      await addDoc(collection(db, 'admin_notifications'), notificationData);
       
       // Reset form
       setFormData({
@@ -98,8 +123,10 @@ export default function AdminNotifications() {
       
       setShowModal(false);
       loadNotifications();
-    } catch (error) {
+      alert('✅ Notificações enviadas com sucesso!');
+    } catch (error: any) {
       console.error('Erro ao criar notificação:', error);
+      alert('Erro ao enviar notificações: ' + (error.message || 'Erro desconhecido'));
     }
   };
 

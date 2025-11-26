@@ -103,16 +103,26 @@ export async function requestNotificationPermission(): Promise<string | null> {
       return null;
     }
 
+    // Registrar service worker do Firebase Messaging
+    try {
+      const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
+        scope: '/',
+      });
+      console.log('✅ Firebase Messaging Service Worker registrado');
+    } catch (swError) {
+      console.warn('⚠️ Erro ao registrar Firebase Messaging Service Worker:', swError);
+    }
+
     // Obter token FCM
     // VAPID key deve ser configurada no Firebase Console
     const vapidKey = process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY || '';
     
     if (!vapidKey) {
-      console.warn('⚠️ VAPID key não configurada');
-      return null;
+      console.warn('⚠️ VAPID key não configurada - notificações push podem não funcionar');
+      // Continuar mesmo sem VAPID key (pode funcionar em alguns casos)
     }
 
-    const token = await getToken(messaging, { vapidKey });
+    const token = await getToken(messaging, vapidKey ? { vapidKey } : undefined);
     
     if (token) {
       console.log('✅ Token FCM obtido:', token.substring(0, 20) + '...');

@@ -6,7 +6,8 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { auth, db } from '@/lib/firebase';
 import { createUserWithEmailAndPassword, updateProfile, signInWithPopup, GoogleAuthProvider, OAuthProvider } from 'firebase/auth';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { Wrench, User, Mail, Lock, ArrowRight, Shield, AlertTriangle, Phone, Briefcase, MapPin, Star } from 'lucide-react';
+import { Wrench, User, Mail, Lock, ArrowRight, Shield, AlertTriangle, Phone, Briefcase, MapPin, Star, Gift } from 'lucide-react';
+import { applyReferralCode, getOrCreateReferralCode } from '@/services/referrals';
 
 type Role = 'client' | 'professional';
 
@@ -20,6 +21,7 @@ function RegisterPageContent() {
     name: '',
     email: '',
     password: '',
+    referralCode: '', // Código de indicação
     // Professional extras
     cpfCnpj: '',
     phone: '',
@@ -206,12 +208,22 @@ function RegisterPageContent() {
       } as any;
       try {
         await upsertUserDoc(user.uid, baseData);
+        
+        // 🔥 Criar código de indicação para o novo usuário
+        try {
+          await getOrCreateReferralCode(user.uid, role, user.displayName || '');
+        } catch (codeError) {
+          console.warn('Erro ao criar código de indicação:', codeError);
+        }
       } catch (e) {
         // Falha ao salvar no Firestore (permissões). Segue fluxo mesmo assim.
         console.warn('Falha ao salvar Firestore (OAuth):', e);
       }
       setSuccess('Conta criada com sucesso! Redirecionando...');
-      if (isProfessional) router.push('/professional/perfil'); else router.push('/perfil');
+      setTimeout(() => {
+        if (isProfessional) router.push('/professional/perfil'); 
+        else router.push('/perfil');
+      }, 2000);
     } catch (e: any) {
       setError(e?.message || 'Erro ao autenticar.');
     }
@@ -225,8 +237,8 @@ function RegisterPageContent() {
     setError('');
     setSuccess('');
 
-    if (!acceptLegal) {
-      setError('Você precisa aceitar o aviso legal e os termos.');
+    if (!acceptLegal || !acceptLgpd) {
+      setError('Você precisa aceitar os Termos de Uso e a Política de Privacidade para continuar.');
       setIsLoading(false);
       return;
     }
@@ -315,12 +327,40 @@ function RegisterPageContent() {
 
       try {
         await setDoc(doc(db, 'users', uc.user.uid), baseData);
+        
+        // 🔥 Aplicar código de indicação se fornecido
+        if (formData.referralCode.trim()) {
+          try {
+            await applyReferralCode(
+              formData.referralCode.trim(),
+              uc.user.uid,
+              role
+            );
+            setSuccess('Conta criada com sucesso! Código de indicação aplicado. Redirecionando...');
+          } catch (refError: any) {
+            console.warn('Erro ao aplicar código de indicação:', refError);
+            // Não bloquear o registro se o código for inválido
+            setSuccess('Conta criada com sucesso! (Código de indicação inválido ou já usado)');
+          }
+        } else {
+          setSuccess('Conta criada com sucesso! Redirecionando...');
+        }
+        
+        // 🔥 Criar código de indicação para o novo usuário
+        try {
+          await getOrCreateReferralCode(uc.user.uid, role, formData.name.trim());
+        } catch (codeError) {
+          console.warn('Erro ao criar código de indicação:', codeError);
+        }
       } catch (fireErr) {
         // Se falhar por permissão, seguimos com o fluxo e salvamos depois
         console.warn('Falha ao salvar Firestore (email/password):', fireErr);
       }
-      setSuccess('Conta criada com sucesso! Redirecionando...');
-      if (isProfessional) router.push('/professional/perfil'); else router.push('/perfil');
+      
+      setTimeout(() => {
+        if (isProfessional) router.push('/professional/perfil'); 
+        else router.push('/perfil');
+      }, 2000);
     } catch (err: any) {
       let errorMessage = 'Erro desconhecido ao criar conta.';
       switch (err?.code) {
@@ -481,6 +521,26 @@ function RegisterPageContent() {
               </div>
             )}
 
+            {/* Código de Indicação */}
+            <div>
+              <label className={labelClasses}>
+                <Gift className="inline h-4 w-4 mr-2" />
+                Código de Indicação (opcional)
+              </label>
+              <input
+                type="text"
+                name="referralCode"
+                value={formData.referralCode}
+                onChange={handleChange}
+                className={inputClasses}
+                placeholder="Digite o código de indicação de um amigo"
+                style={{ textTransform: 'uppercase' }}
+              />
+              <p className={`text-xs mt-1 ${textMuted}`}>
+                Tem um código de indicação? Use-o aqui e ganhe benefícios!
+              </p>
+            </div>
+
             {error && (
               <div className={isProfessional ? 'bg-red-500/10 border border-red-500/30 rounded-xl p-4' : 'bg-red-50 border border-red-200 rounded-xl p-4'}>
                 <p className={isProfessional ? 'text-red-400 text-sm' : 'text-red-600 text-sm'}>{error}</p>
@@ -507,13 +567,17 @@ function RegisterPageContent() {
                     Ao continuar, você declara estar ciente de que a AjeitaKi não se responsabiliza por danos,
                     prejuízos, execução ou qualidade dos serviços prestados pelos profissionais.
                   </p>
-                  <label className={isProfessional ? 'mt-3 inline-flex items-center gap-2 text-white/80' : 'mt-3 inline-flex items-center gap-2 text-gray-800'}>
-                    <input type="checkbox" className="h-4 w-4" checked={acceptLegal} onChange={(e) => setAcceptLegal(e.target.checked)} />
-                    <span>Li e concordo com o aviso legal acima.</span>
+                  <label className={isProfessional ? 'mt-3 inline-flex items-start gap-2 text-white/80' : 'mt-3 inline-flex items-start gap-2 text-gray-800'}>
+                    <input type="checkbox" className="h-4 w-4 mt-0.5 flex-shrink-0" checked={acceptLegal} onChange={(e) => setAcceptLegal(e.target.checked)} />
+                    <span>
+                      Li e concordo com os <Link href="/termos-de-uso" target="_blank" className={`underline ${isProfessional ? 'text-[var(--primary-orange)] hover:text-orange-400' : 'text-orange-600 hover:text-orange-700'}`}>Termos de Uso</Link> e o aviso legal acima.
+                    </span>
                   </label>
-                  <label className={isProfessional ? 'mt-2 inline-flex items-center gap-2 text-white/80' : 'mt-2 inline-flex items-center gap-2 text-gray-800'}>
-                    <input type="checkbox" className="h-4 w-4" checked={acceptLgpd} onChange={(e) => setAcceptLgpd(e.target.checked)} />
-                    <span>Concordo com a Política de Privacidade (LGPD) e o tratamento dos meus dados.</span>
+                  <label className={isProfessional ? 'mt-2 inline-flex items-start gap-2 text-white/80' : 'mt-2 inline-flex items-start gap-2 text-gray-800'}>
+                    <input type="checkbox" className="h-4 w-4 mt-0.5 flex-shrink-0" checked={acceptLgpd} onChange={(e) => setAcceptLgpd(e.target.checked)} />
+                    <span>
+                      Concordo com a <Link href="/politica-de-privacidade" target="_blank" className={`underline ${isProfessional ? 'text-[var(--primary-orange)] hover:text-orange-400' : 'text-orange-600 hover:text-orange-700'}`}>Política de Privacidade (LGPD)</Link> e o tratamento dos meus dados pessoais.
+                    </span>
                   </label>
                 </div>
               </div>

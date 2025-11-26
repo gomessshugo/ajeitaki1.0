@@ -100,7 +100,7 @@ body {
 
 /* Área do Profissional - Tema Escuro (Padrão) */
 [data-theme="dark"] .layout-professional {
-  background: linear-gradient(135deg, var(--neutral-black) 0%, var(--neutral-black-light) 50%, var(--primary-orange-dark) 100%);
+  background: var(--neutral-black) !important;
   color: var(--white);
 }
 
@@ -282,4 +282,24 @@ html, body {
 body {
   margin: 0;
   padding: 0;
+}
+
+/* Custom Select Styles for Professional Dashboard */
+.layout-professional select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%23FF6B35'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  background-size: 1rem;
+}
+
+.layout-professional select option {
+  background-color: var(--neutral-black);
+  color: var(--white);
+  padding: 0.5rem;
+}
+
+.layout-professional select:focus {
+  outline: none;
+  border-color: var(--primary-orange);
+  box-shadow: 0 0 0 3px rgba(255, 107, 53, 0.1);
 }

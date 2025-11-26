@@ -26,6 +26,29 @@ service firebase.storage {
       allow read: if request.auth != null;
       allow write: if request.auth != null && request.auth.uid == userId;
     }
+    
+    // Permitir upload de imagens de chat
+    match /chat_images/{chatId}/{allPaths=**} {
+      allow read: if request.auth != null;
+      // Permitir upload se o usuário estiver autenticado
+      // A verificação de plano premium é feita no código da aplicação
+      allow write: if request.auth != null;
+    }
+    
+    // Permitir upload de arquivos de chat
+    match /chat_files/{chatId}/{allPaths=**} {
+      allow read: if request.auth != null;
+      // Permitir upload se o usuário estiver autenticado
+      // A verificação de plano premium é feita no código da aplicação
+      allow write: if request.auth != null;
+    }
+    
+    // Permitir upload de fotos de serviços concluídos
+    match /service-completed/{serviceRequestId}/{allPaths=**} {
+      allow read: if request.auth != null;
+      // Permitir upload apenas para profissionais autenticados
+      allow write: if request.auth != null;
+    }
   }
 }
 

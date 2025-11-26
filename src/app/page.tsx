@@ -7,8 +7,9 @@ import Link from 'next/link';
 import { 
   Wrench, Home, Zap, Car, Paintbrush2, Hammer, Shield, Clock, Star, 
   ArrowRight, Play, CheckCircle, Users, Award, Smartphone, 
-  Search, MessageCircle, CreditCard, BarChart3, Sparkles, MapPin 
+  Search, MessageCircle, CreditCard, BarChart3, Sparkles, MapPin, Target
 } from 'lucide-react';
+import SponsorsBanner from '@/components/SponsorsBanner';
 
 export default function LandingPage() {
   const { user, isLoading } = useAuth();
@@ -415,6 +416,27 @@ export default function LandingPage() {
         </div>
       </section>
 
+      {/* 🔥 SEÇÃO DE PATROCINADORES */}
+      <section className="py-16 bg-gradient-to-br from-gray-50 to-white">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="text-center mb-12">
+            <div className="inline-flex items-center justify-center w-16 h-16 bg-gradient-to-br from-orange-100 to-orange-50 rounded-2xl mb-4">
+              <Target className="h-8 w-8 text-orange-600" />
+            </div>
+            <h2 className="text-3xl md:text-4xl font-bold text-gray-900 mb-4">
+              Nossos Parceiros
+            </h2>
+            <p className="text-lg text-gray-600 max-w-2xl mx-auto">
+              Empresas que confiam na AjeitaKi para conectar com seus clientes
+            </p>
+          </div>
+          
+          <div className="max-w-4xl mx-auto">
+            <SponsorsBanner height="h-32 md:h-40" />
+          </div>
+        </div>
+      </section>
+
       {/* Footer Moderno */}
       <footer className="relative border-t border-gray-200 bg-gradient-to-br from-white via-gray-50 to-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16">
@@ -452,18 +474,22 @@ export default function LandingPage() {
             <div>
               <h4 className="text-gray-900 font-bold text-lg mb-6">Suporte</h4>
               <ul className="space-y-3">
-                <li><a href="#" className="text-gray-600 hover:text-orange-600 hover:translate-x-1 transition-all duration-200 inline-flex items-center">
+                <li><Link href="/suporte" className="text-gray-600 hover:text-orange-600 hover:translate-x-1 transition-all duration-200 inline-flex items-center">
                   <ArrowRight className="h-3 w-3 mr-2 opacity-0 group-hover:opacity-100 transition-opacity" />
                   Central de Ajuda
-                </a></li>
-                <li><a href="#" className="text-gray-600 hover:text-orange-600 hover:translate-x-1 transition-all duration-200 inline-flex items-center">
+                </Link></li>
+                <li><Link href="/suporte" className="text-gray-600 hover:text-orange-600 hover:translate-x-1 transition-all duration-200 inline-flex items-center">
                   <ArrowRight className="h-3 w-3 mr-2 opacity-0 group-hover:opacity-100 transition-opacity" />
                   Contato
-                </a></li>
-                <li><a href="#" className="text-gray-600 hover:text-orange-600 hover:translate-x-1 transition-all duration-200 inline-flex items-center">
+                </Link></li>
+                <li><Link href="/termos-de-uso" className="text-gray-600 hover:text-orange-600 hover:translate-x-1 transition-all duration-200 inline-flex items-center">
                   <ArrowRight className="h-3 w-3 mr-2 opacity-0 group-hover:opacity-100 transition-opacity" />
                   Termos de Uso
-                </a></li>
+                </Link></li>
+                <li><Link href="/politica-de-privacidade" className="text-gray-600 hover:text-orange-600 hover:translate-x-1 transition-all duration-200 inline-flex items-center">
+                  <ArrowRight className="h-3 w-3 mr-2 opacity-0 group-hover:opacity-100 transition-opacity" />
+                  Política de Privacidade
+                </Link></li>
               </ul>
             </div>
           </div>

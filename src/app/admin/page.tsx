@@ -6,7 +6,7 @@ import {
   Users, Briefcase, DollarSign, TrendingUp, Eye, Star,
   Shield, AlertTriangle, CheckCircle, Activity, Target,
   UserCheck, Clock, Award, RefreshCw, BarChart3,
-  Zap, Globe, MessageSquare, Bell, Settings, Home
+  Zap, Globe, MessageSquare, Bell, Settings, Home, Tag, FolderTree, Flag
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -36,62 +36,97 @@ export default function AdminDashboard() {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [recentActivities, setRecentActivities] = useState<RecentActivity[]>([]);
   const [loading, setLoading] = useState(false);
+  const [pendingPayments, setPendingPayments] = useState<any[]>([]);
+  const [loadingPayments, setLoadingPayments] = useState(false);
 
   useEffect(() => {
     loadDashboardData();
+    loadPendingPayments();
+    
+    // Atualizar dados a cada 30 segundos
+    const interval = setInterval(() => {
+      loadDashboardData();
+      loadPendingPayments();
+    }, 30000);
+    
+    return () => clearInterval(interval);
   }, []);
+
+  // 🔥 BUSCAR PAGAMENTOS PENDENTES DE APROVAÇÃO
+  const loadPendingPayments = async () => {
+    try {
+      setLoadingPayments(true);
+      const { getClientConfirmedPayments } = await import('@/services/payments');
+      const confirmedPayments = await getClientConfirmedPayments();
+      
+      // Buscar nomes dos clientes e profissionais
+      const enrichPayments = await Promise.all(
+        confirmedPayments.map(async (payment: any) => {
+          try {
+            const { doc, getDoc } = await import('firebase/firestore');
+            const { db } = await import('@/lib/firebase');
+            const [clientDoc, professionalDoc, serviceDoc] = await Promise.all([
+              getDoc(doc(db, 'users', payment.clientId)),
+              getDoc(doc(db, 'users', payment.professionalId)),
+              getDoc(doc(db, 'service_requests', payment.serviceRequestId))
+            ]);
+            return {
+              ...payment,
+              clientName: clientDoc.data()?.name || clientDoc.data()?.displayName || 'Cliente',
+              professionalName: professionalDoc.data()?.name || professionalDoc.data()?.displayName || 'Profissional',
+              serviceTitle: serviceDoc.data()?.title || 'Serviço'
+            };
+          } catch {
+            return { 
+              ...payment, 
+              clientName: 'Cliente', 
+              professionalName: 'Profissional',
+              serviceTitle: 'Serviço'
+            };
+          }
+        })
+      );
+      
+      setPendingPayments(enrichPayments);
+    } catch (error) {
+      console.error('Erro ao carregar pagamentos pendentes:', error);
+    } finally {
+      setLoadingPayments(false);
+    }
+  };
 
   const loadDashboardData = async () => {
     setLoading(true);
     
-    // Simulando dados do dashboard - em produção, viria do Firebase
-    const mockStats: DashboardStats = {
-      totalUsers: 15847,
-      totalProfessionals: 3245,
-      activeJobs: 124,
-      totalRevenue: 285430.75,
-      pendingApprovals: 23,
-      supportTickets: 8,
-      averageRating: 4.7,
-      monthlyGrowth: 18.5
-    };
-
-    const mockActivities: RecentActivity[] = [
-      {
-        id: '1',
-        type: 'user_registered',
-        title: 'Novo usuário cadastrado',
-        description: 'Maria Silva se cadastrou como cliente',
-        timestamp: new Date(Date.now() - 300000), // 5 min ago
-      },
-      {
-        id: '2',
-        type: 'job_completed',
-        title: 'Serviço concluído',
-        description: 'Limpeza residencial finalizada',
-        timestamp: new Date(Date.now() - 900000), // 15 min ago
-        amount: 150.00
-      },
-      {
-        id: '3',
-        type: 'professional_verified',
-        title: 'Profissional verificado',
-        description: 'João Santos foi aprovado como eletricista',
-        timestamp: new Date(Date.now() - 1800000), // 30 min ago
-      },
-      {
-        id: '4',
-        type: 'payment_processed',
-        title: 'Pagamento processado',
-        description: 'Comissão de R$ 25,00 processada',
-        timestamp: new Date(Date.now() - 3600000), // 1 hour ago
-        amount: 25.00
-      }
-    ];
-
-    setStats(mockStats);
-    setRecentActivities(mockActivities);
-    setLoading(false);
+    try {
+      // 🔥 Buscar dados reais do Firebase
+      const { getAdminDashboardStats, getRecentActivities } = await import('@/services/analytics');
+      
+      const realStats = await getAdminDashboardStats();
+      const realActivities = await getRecentActivities(10);
+      
+      setStats(realStats);
+      setRecentActivities(realActivities);
+    } catch (error) {
+      console.error('❌ Erro ao carregar dados do dashboard:', error);
+      
+      // Fallback para dados mockados em caso de erro
+      const mockStats: DashboardStats = {
+        totalUsers: 0,
+        totalProfessionals: 0,
+        activeJobs: 0,
+        totalRevenue: 0,
+        pendingApprovals: 0,
+        supportTickets: 0,
+        averageRating: 0,
+        monthlyGrowth: 0
+      };
+      
+      setStats(mockStats);
+      setRecentActivities([]);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const formatCurrency = (value: number) => {
@@ -180,6 +215,67 @@ export default function AdminDashboard() {
           </div>
         </div>
       </div>
+
+      {/* Widget de Pagamentos Pendentes */}
+      {pendingPayments.length > 0 && (
+        <div className="bg-gradient-to-r from-orange-600/20 to-red-600/20 border-2 border-orange-500/50 rounded-2xl p-6 mb-8">
+          <div className="flex items-start gap-4">
+            <div className="p-3 bg-orange-500/30 rounded-xl flex-shrink-0">
+              <AlertTriangle className="h-6 w-6 text-white" />
+            </div>
+            <div className="flex-1">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-xl font-bold text-white">
+                  ⚠️ {pendingPayments.length} Pagamento{pendingPayments.length > 1 ? 's' : ''} Aguardando Liberação
+                </h3>
+                <Link
+                  href="/admin/finances"
+                  className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white font-bold rounded-xl transition-all shadow-lg flex items-center gap-2"
+                >
+                  <DollarSign className="h-4 w-4" />
+                  Ver Todos
+                </Link>
+              </div>
+              <p className="text-gray-200 mb-4">
+                Cliente{pendingPayments.length > 1 ? 's' : ''} confirmou{pendingPayments.length > 1 ? 'ram' : ''} que o serviço foi concluído. Aprove para liberar o pagamento ao profissional.
+              </p>
+              <div className="space-y-3 max-h-64 overflow-y-auto">
+                {pendingPayments.slice(0, 3).map((payment) => (
+                  <div key={payment.id} className="bg-neutral-black/50 rounded-xl p-4 border border-orange-500/30">
+                    <div className="flex items-center justify-between flex-wrap gap-3">
+                      <div className="flex-1 min-w-0">
+                        <h4 className="text-white font-semibold mb-1">{payment.serviceTitle}</h4>
+                        <div className="flex flex-wrap gap-3 text-sm text-gray-300">
+                          <span>Cliente: <strong className="text-white">{payment.clientName}</strong></span>
+                          <span>Profissional: <strong className="text-white">{payment.professionalName}</strong></span>
+                          <span className="text-green-400 font-bold">R$ {payment.amount.toFixed(2).replace('.', ',')}</span>
+                        </div>
+                      </div>
+                      <Link
+                        href={`/admin/finances?payment=${payment.id}`}
+                        className="px-4 py-2 bg-gradient-to-r from-orange-600 to-orange-700 hover:from-orange-700 hover:to-orange-800 text-white font-bold rounded-xl transition-all shadow-lg flex items-center gap-2"
+                      >
+                        <CheckCircle className="h-4 w-4" />
+                        Aprovar
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {pendingPayments.length > 3 && (
+                <div className="mt-4 text-center">
+                  <Link
+                    href="/admin/finances"
+                    className="text-orange-400 hover:text-orange-300 font-semibold text-sm"
+                  >
+                    Ver mais {pendingPayments.length - 3} pagamento{pendingPayments.length - 3 > 1 ? 's' : ''}...
+                  </Link>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 lg:gap-6 mb-8">
@@ -363,6 +459,56 @@ export default function AdminDashboard() {
           <div className="flex flex-col items-center space-y-2">
             <Bell className="h-8 w-8 text-pink-400 group-hover:scale-110 transition-transform" />
             <span className="text-white text-sm font-medium">Notificações</span>
+          </div>
+        </Link>
+
+        <Link
+          href="/admin/disputas"
+          className="bg-gray-800/50 border border-gray-700 rounded-xl p-3 lg:p-4 hover:border-red-500/50 hover:bg-red-500/10 transition-all group"
+        >
+          <div className="flex flex-col items-center space-y-2">
+            <AlertTriangle className="h-8 w-8 text-red-400 group-hover:scale-110 transition-transform" />
+            <span className="text-white text-sm font-medium">Disputas</span>
+          </div>
+        </Link>
+
+        <Link
+          href="/admin/coupons"
+          className="bg-gray-800/50 border border-gray-700 rounded-xl p-3 lg:p-4 hover:border-orange-500/50 hover:bg-orange-500/10 transition-all group"
+        >
+          <div className="flex flex-col items-center space-y-2">
+            <Tag className="h-8 w-8 text-orange-400 group-hover:scale-110 transition-transform" />
+            <span className="text-white text-sm font-medium">Cupons</span>
+          </div>
+        </Link>
+
+        <Link
+          href="/admin/sponsors"
+          className="bg-gray-800/50 border border-gray-700 rounded-xl p-3 lg:p-4 hover:border-yellow-500/50 hover:bg-yellow-500/10 transition-all group"
+        >
+          <div className="flex flex-col items-center space-y-2">
+            <Target className="h-8 w-8 text-yellow-400 group-hover:scale-110 transition-transform" />
+            <span className="text-white text-sm font-medium">Patrocinadores</span>
+          </div>
+        </Link>
+
+        <Link
+          href="/admin/categories"
+          className="bg-gray-800/50 border border-gray-700 rounded-xl p-3 lg:p-4 hover:border-purple-500/50 hover:bg-purple-500/10 transition-all group"
+        >
+          <div className="flex flex-col items-center space-y-2">
+            <FolderTree className="h-8 w-8 text-purple-400 group-hover:scale-110 transition-transform" />
+            <span className="text-white text-sm font-medium">Categorias</span>
+          </div>
+        </Link>
+
+        <Link
+          href="/admin/moderation"
+          className="bg-gray-800/50 border border-gray-700 rounded-xl p-3 lg:p-4 hover:border-red-500/50 hover:bg-red-500/10 transition-all group"
+        >
+          <div className="flex flex-col items-center space-y-2">
+            <Shield className="h-8 w-8 text-red-400 group-hover:scale-110 transition-transform" />
+            <span className="text-white text-sm font-medium">Moderação</span>
           </div>
         </Link>
 

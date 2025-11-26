@@ -11,17 +11,7 @@ import {
   User, Clock, Send
 } from 'lucide-react';
 import BottomNav from '@/components/BottomNav';
-
-interface Chat {
-  id: string;
-  otherUser: {
-    name: string;
-    avatar?: string;
-  };
-  lastMessage: string;
-  timestamp: Date;
-  unread: boolean;
-}
+import { listenToUserChats, Chat } from '@/services/chat';
 
 export default function ChatsPage() {
   const { user } = useAuth();
@@ -32,15 +22,30 @@ export default function ChatsPage() {
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
-    // Simular carregamento de chats
-    setTimeout(() => {
-      setLoading(false);
-    }, 1000);
-  }, [user]);
+    if (!user) {
+      router.push('/auth/login');
+      return;
+    }
 
-  const filteredChats = chats.filter(chat =>
-    chat.otherUser.name.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+    setLoading(true);
+    
+    // Ouvir chats do cliente em tempo real
+    const unsubscribe = listenToUserChats(user.uid, 'client', (chatsData) => {
+      setChats(chatsData);
+      setLoading(false);
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [user, router]);
+
+  const filteredChats = chats.filter(chat => {
+    const otherUserName = chat.clientId === user?.uid 
+      ? chat.professionalName 
+      : chat.clientName;
+    return otherUserName?.toLowerCase().includes(searchQuery.toLowerCase());
+  });
 
   return (
     <div className="layout-client min-h-screen pb-24">
@@ -167,50 +172,65 @@ export default function ChatsPage() {
               </p>
             </div>
           ) : (
-            filteredChats.map((chat) => (
-              <Link
-                key={chat.id}
-                href={`/chat/${chat.id}`}
-                className={`block rounded-xl p-4 border transition-all hover:shadow-lg ${
-                  theme === 'dark'
-                    ? 'bg-neutral-black-light/50 border-[var(--primary-orange)]/30 hover:border-[var(--primary-orange)]/60'
-                    : 'bg-white border-gray-200 hover:border-[var(--primary-orange)]/40'
-                }`}
-              >
-                <div className="flex items-center gap-4">
-                  <div className="relative flex-shrink-0">
-                    <div className="w-12 h-12 rounded-full bg-gradient-to-r from-[var(--primary-orange)] to-orange-600 flex items-center justify-center">
-                      <User className="h-6 w-6 text-white" />
-                    </div>
-                    {chat.unread && (
-                      <div className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 rounded-full border-2 border-white"></div>
-                    )}
-                  </div>
+            filteredChats.map((chat) => {
+              const otherUserName = chat.clientId === user?.uid 
+                ? chat.professionalName 
+                : chat.clientName;
+              const unreadCount = chat.clientId === user?.uid 
+                ? chat.unreadCountClient 
+                : chat.unreadCountProfessional;
+              const hasUnread = (unreadCount || 0) > 0;
+              const lastMessageDate = chat.lastMessageAt?.toDate 
+                ? chat.lastMessageAt.toDate() 
+                : chat.lastMessageAt 
+                  ? new Date(chat.lastMessageAt) 
+                  : new Date();
 
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between mb-1">
-                      <h3 className={`font-bold truncate ${theme === 'dark' ? 'text-white' : 'text-neutral-black'}`}>
-                        {chat.otherUser.name}
-                      </h3>
-                      <span className={`text-xs ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>
-                        {chat.timestamp.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}
-                      </span>
+              return (
+                <Link
+                  key={chat.id}
+                  href={`/chat/${chat.id}`}
+                  className={`block rounded-xl p-4 border transition-all hover:shadow-lg ${
+                    theme === 'dark'
+                      ? 'bg-neutral-black-light/50 border-[var(--primary-orange)]/30 hover:border-[var(--primary-orange)]/60'
+                      : 'bg-white border-gray-200 hover:border-[var(--primary-orange)]/40'
+                  }`}
+                >
+                  <div className="flex items-center gap-4">
+                    <div className="relative flex-shrink-0">
+                      <div className="w-12 h-12 rounded-full bg-gradient-to-r from-[var(--primary-orange)] to-orange-600 flex items-center justify-center">
+                        <User className="h-6 w-6 text-white" />
+                      </div>
+                      {hasUnread && (
+                        <div className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 rounded-full border-2 border-white"></div>
+                      )}
                     </div>
-                    <p className={`text-sm truncate ${
-                      chat.unread
-                        ? theme === 'dark' ? 'text-white font-semibold' : 'text-neutral-black font-semibold'
-                        : theme === 'dark' ? 'text-gray-400' : 'text-gray-600'
-                    }`}>
-                      {chat.lastMessage}
-                    </p>
-                  </div>
 
-                  <Send className={`h-5 w-5 flex-shrink-0 ${
-                    theme === 'dark' ? 'text-gray-600' : 'text-gray-400'
-                  }`} />
-                </div>
-              </Link>
-            ))
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between mb-1">
+                        <h3 className={`font-bold truncate ${theme === 'dark' ? 'text-white' : 'text-neutral-black'}`}>
+                          {otherUserName || 'Usuário'}
+                        </h3>
+                        <span className={`text-xs ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>
+                          {lastMessageDate.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}
+                        </span>
+                      </div>
+                      <p className={`text-sm truncate ${
+                        hasUnread
+                          ? theme === 'dark' ? 'text-white font-semibold' : 'text-neutral-black font-semibold'
+                          : theme === 'dark' ? 'text-gray-400' : 'text-gray-600'
+                      }`}>
+                        {chat.lastMessage || 'Nenhuma mensagem'}
+                      </p>
+                    </div>
+
+                    <Send className={`h-5 w-5 flex-shrink-0 ${
+                      theme === 'dark' ? 'text-gray-600' : 'text-gray-400'
+                    }`} />
+                  </div>
+                </Link>
+              );
+            })
           )}
         </div>
       </div>

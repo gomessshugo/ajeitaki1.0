@@ -47,7 +47,10 @@ export default function ProfessionalCarteiraPage() {
   useEffect(() => {
     if (user) {
       loadWalletData();
-      loadTransactions();
+      const unsubscribeTransactions = loadTransactions();
+      return () => {
+        if (unsubscribeTransactions) unsubscribeTransactions();
+      };
     }
   }, [user]);
 
@@ -67,23 +70,64 @@ export default function ProfessionalCarteiraPage() {
   };
 
   const loadTransactions = () => {
-    if (!user) return;
+    if (!user) return () => {};
 
+    // Tentar usar createdAt primeiro (campo padrão)
     const q = query(
       collection(db, 'transactions'),
       where('userId', '==', user.uid),
-      orderBy('date', 'desc')
+      orderBy('createdAt', 'desc')
     );
 
-    const unsubscribe = onSnapshot(q, (querySnapshot) => {
+    let unsubscribe: (() => void) | null = null;
+
+    unsubscribe = onSnapshot(q, (querySnapshot) => {
       const txs: Transaction[] = [];
       querySnapshot.forEach((doc) => {
-        txs.push({ id: doc.id, ...doc.data() } as Transaction);
+        const data = doc.data();
+        // Converter createdAt para date se necessário
+        const txData = {
+          id: doc.id,
+          ...data,
+          date: data.date || (data.createdAt?.toDate ? data.createdAt.toDate() : new Date(data.createdAt || Date.now()))
+        } as Transaction;
+        txs.push(txData);
       });
       setTransactions(txs);
+    }, (error) => {
+      console.error('❌ Erro ao carregar transações (tentando sem orderBy):', error);
+      // Se falhar, tentar sem orderBy e ordenar no cliente
+      const q2 = query(
+        collection(db, 'transactions'),
+        where('userId', '==', user.uid)
+      );
+      
+      if (unsubscribe) unsubscribe(); // Cancelar listener anterior
+      
+      unsubscribe = onSnapshot(q2, (querySnapshot) => {
+        const txs: Transaction[] = [];
+        querySnapshot.forEach((doc) => {
+          const data = doc.data();
+          const txData = {
+            id: doc.id,
+            ...data,
+            date: data.date || (data.createdAt?.toDate ? data.createdAt.toDate() : new Date(data.createdAt || Date.now()))
+          } as Transaction;
+          txs.push(txData);
+        });
+        // Ordenar no cliente
+        txs.sort((a, b) => {
+          const dateA = a.date instanceof Date ? a.date.getTime() : new Date(a.date).getTime();
+          const dateB = b.date instanceof Date ? b.date.getTime() : new Date(b.date).getTime();
+          return dateB - dateA;
+        });
+        setTransactions(txs);
+      });
     });
 
-    return unsubscribe;
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
   };
 
   const totalRecebido = transactions
@@ -195,7 +239,14 @@ export default function ProfessionalCarteiraPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <button
-                onClick={() => setShowWithdrawModal(true)}
+                onClick={() => {
+                  console.log('🔘 Botão Sacar clicado, balance:', balance);
+                  if (balance >= 10) {
+                    setShowWithdrawModal(true);
+                  } else {
+                    alert('Saldo insuficiente. Mínimo de R$ 10,00 para saque.');
+                  }
+                }}
                 disabled={balance < 10}
                 className="flex items-center justify-center gap-2 px-4 py-3 bg-white text-[var(--primary-orange)] font-bold rounded-xl hover:bg-white/90 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -204,9 +255,33 @@ export default function ProfessionalCarteiraPage() {
               </button>
 
               <button
-                onClick={() => {
-                  // Mostrar modal com detalhes dos ganhos
-                  alert('Funcionalidade de ganhos será implementada em breve!');
+                onClick={async () => {
+                  if (!user) return;
+                  
+                  try {
+                    const { getProfessionalMonthlyEarnings } = await import('@/services/payments');
+                    const earnings = await getProfessionalMonthlyEarnings(user.uid);
+                    
+                    const now = new Date();
+                    const monthName = now.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+                    const previousMonth = new Date(now.getFullYear(), now.getMonth() - 1);
+                    const previousMonthName = previousMonth.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+                    
+                    const diff = earnings.total - earnings.previousMonth.total;
+                    const diffPercent = earnings.previousMonth.total > 0 
+                      ? ((diff / earnings.previousMonth.total) * 100).toFixed(1)
+                      : '0';
+                    
+                    alert(`💰 Ganhos de ${monthName}\n\n` +
+                      `✅ Recebido: R$ ${earnings.received.toFixed(2)}\n` +
+                      `⏳ Pendente: R$ ${earnings.pending.toFixed(2)}\n` +
+                      `📊 Total: R$ ${earnings.total.toFixed(2)}\n\n` +
+                      `📈 Comparado com ${previousMonthName}:\n` +
+                      `${diff >= 0 ? '+' : ''}R$ ${diff.toFixed(2)} (${diffPercent}%)`);
+                  } catch (error: any) {
+                    console.error('❌ Erro ao buscar ganhos:', error);
+                    alert('Erro ao buscar ganhos: ' + (error.message || 'Erro desconhecido'));
+                  }
                 }}
                 className="flex items-center justify-center gap-2 px-4 py-3 bg-white/20 text-white font-bold rounded-xl hover:bg-white/30 transition-all border border-white/30"
               >
@@ -295,7 +370,11 @@ export default function ProfessionalCarteiraPage() {
 
       {/* Withdraw Modal */}
       {showWithdrawModal && (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-[9999] p-4" onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            setShowWithdrawModal(false);
+          }
+        }}>
           <div className="bg-neutral-black-light border border-[var(--primary-orange)]/30 rounded-2xl p-6 max-w-md w-full">
             <h3 className="text-2xl font-bold text-white mb-4">Solicitar Saque</h3>
             

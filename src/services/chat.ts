@@ -57,6 +57,13 @@ export interface Chat {
   adminIntervention: boolean;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+  // 🔥 Indicador de digitação
+  isTypingClient?: boolean;
+  isTypingProfessional?: boolean;
+  isTypingAdmin?: boolean;
+  lastTypingAtClient?: Timestamp;
+  lastTypingAtProfessional?: Timestamp;
+  lastTypingAtAdmin?: Timestamp;
 }
 
 // ===========================
@@ -135,8 +142,8 @@ export async function sendMessage(data: {
       const chatData = chatDoc.data();
       const updateData: any = {
         lastMessage: data.message.substring(0, 100),
-        lastMessageAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
+        lastMessageAt: serverTimestamp()
+        // Removido updatedAt para evitar loops de atualização
       };
 
       // Incrementar contador de não lidas
@@ -147,12 +154,32 @@ export async function sendMessage(data: {
       }
 
       await updateDoc(chatRef, updateData);
+
+      // 🔥 CRIAR NOTIFICAÇÃO PARA O RECEPTOR (async, não bloquear)
+      try {
+        const { notifyNewMessage } = await import('@/services/notifications');
+        const recipientId = data.senderType === 'client' 
+          ? chatData.professionalId 
+          : chatData.clientId;
+        const recipientType = data.senderType === 'client' ? 'professional' : 'client';
+        
+        // Não aguardar notificação - não crítico
+        notifyNewMessage(
+          recipientId,
+          recipientType,
+          data.senderName,
+          data.chatId
+        ).catch(() => {
+          // Silenciar erros de notificação
+        });
+      } catch (notifError) {
+        // Silenciar erros de notificação
+      }
     }
 
-    console.log('✅ Mensagem enviada:', messageRef.id);
     return messageRef.id;
-  } catch (error) {
-    console.error('❌ Erro ao enviar mensagem:', error);
+  } catch (error: any) {
+    console.error('❌ Erro ao enviar mensagem:', error.message);
     throw error;
   }
 }
@@ -164,9 +191,8 @@ export async function markAsRead(chatId: string, userId: string, userType: 'clie
   try {
     const chatRef = doc(db, 'chats', chatId);
     
-    const updateData: any = {
-      updatedAt: serverTimestamp()
-    };
+    const updateData: any = {};
+    // Removido updatedAt para evitar loops de atualização
 
     if (userType === 'client') {
       updateData.unreadCountClient = 0;
@@ -176,27 +202,82 @@ export async function markAsRead(chatId: string, userId: string, userType: 'clie
 
     await updateDoc(chatRef, updateData);
 
-    // Marcar mensagens específicas como lidas
-    const messagesQuery = query(
-      collection(db, 'chatMessages'),
-      where('chatId', '==', chatId),
-      where('senderId', '!=', userId),
-      where('isRead', '==', false)
-    );
+    // Marcar mensagens específicas como lidas (simplificado - sem query complexa)
+    // Buscar apenas mensagens do chat e filtrar no cliente
+    try {
+      const messagesQuery = query(
+        collection(db, 'chatMessages'),
+        where('chatId', '==', chatId),
+        where('isRead', '==', false)
+      );
 
-    const snapshot = await getDocs(messagesQuery);
-    const updates = snapshot.docs.map(doc =>
-      updateDoc(doc.ref, {
-        isRead: true,
-        updatedAt: serverTimestamp()
-      })
-    );
+      const snapshot = await getDocs(messagesQuery);
+      const updates = snapshot.docs
+        .filter(doc => doc.data().senderId !== userId) // Filtrar no cliente
+        .map(doc =>
+          updateDoc(doc.ref, {
+            isRead: true,
+            updatedAt: serverTimestamp()
+          })
+        );
 
-    await Promise.all(updates);
+      if (updates.length > 0) {
+        await Promise.all(updates);
+      }
 
-    console.log('✅ Mensagens marcadas como lidas');
+      console.log('✅ Mensagens marcadas como lidas');
+    } catch (queryError: any) {
+      // Se a query falhar (índice não criado), apenas logar o erro mas não bloquear
+      console.warn('⚠️ Não foi possível marcar mensagens como lidas (índice pode estar sendo criado):', queryError.message);
+      // Continuar sem erro - o contador de não lidas já foi atualizado acima
+    }
   } catch (error) {
     console.error('❌ Erro ao marcar como lido:', error);
+    throw error;
+  }
+}
+
+/**
+ * Buscar ou criar chat entre cliente e profissional para um pedido
+ */
+export async function getOrCreateChat(data: {
+  serviceRequestId: string;
+  clientId: string;
+  professionalId: string;
+  clientName?: string;
+  professionalName?: string;
+}): Promise<string> {
+  try {
+    // Primeiro, tentar encontrar chat existente
+    const chatsQuery = query(
+      collection(db, 'chats'),
+      where('serviceRequestId', '==', data.serviceRequestId),
+      where('clientId', '==', data.clientId),
+      where('professionalId', '==', data.professionalId)
+    );
+
+    const existingChats = await getDocs(chatsQuery);
+    
+    if (!existingChats.empty) {
+      // Chat já existe, retornar o ID
+      const existingChat = existingChats.docs[0];
+      console.log('✅ Chat existente encontrado:', existingChat.id);
+      return existingChat.id;
+    }
+
+    // Chat não existe, criar novo
+    console.log('📝 Criando novo chat...');
+    const chatId = await createChat({
+      serviceRequestId: data.serviceRequestId,
+      clientId: data.clientId,
+      clientName: data.clientName || 'Cliente',
+      professionalId: data.professionalId,
+      professionalName: data.professionalName || 'Profissional'
+    });
+
+    return chatId;
+  } catch (error) {
+    console.error('❌ Erro ao buscar/criar chat:', error);
     throw error;
   }
 }
@@ -344,20 +425,34 @@ export function listenToChatMessages(
   chatId: string,
   callback: (messages: ChatMessage[]) => void
 ): Unsubscribe {
+  // Query simplificada - apenas where, sem orderBy para evitar necessidade de índice
   const messagesQuery = query(
     collection(db, 'chatMessages'),
-    where('chatId', '==', chatId),
-    orderBy('createdAt', 'asc')
+    where('chatId', '==', chatId)
   );
 
-  return onSnapshot(messagesQuery, (snapshot) => {
-    const messages = snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    })) as ChatMessage[];
+  return onSnapshot(
+    messagesQuery,
+    (snapshot) => {
+      const messages = snapshot.docs
+        .map(doc => ({
+          id: doc.id,
+          ...doc.data()
+        })) as ChatMessage[];
+      
+      // Ordenar no cliente por createdAt
+      messages.sort((a, b) => {
+        const aTime = a.createdAt?.toMillis?.() || a.createdAt || 0;
+        const bTime = b.createdAt?.toMillis?.() || b.createdAt || 0;
+        return aTime - bTime;
+      });
 
-    callback(messages);
-  });
+      callback(messages);
+    },
+    () => {
+      // Silenciar erros - não bloquear a UI
+    }
+  );
 }
 
 /**
@@ -370,10 +465,10 @@ export function listenToUserChats(
 ): Unsubscribe {
   const field = userType === 'client' ? 'clientId' : 'professionalId';
   
+  // Query simplificada - apenas where, sem orderBy para evitar índice composto
   const chatsQuery = query(
     collection(db, 'chats'),
-    where(field, '==', userId),
-    orderBy('lastMessageAt', 'desc')
+    where(field, '==', userId)
   );
 
   return onSnapshot(chatsQuery, (snapshot) => {
@@ -382,7 +477,17 @@ export function listenToUserChats(
       ...doc.data()
     })) as Chat[];
 
+    // Ordenar no cliente por lastMessageAt (mais recente primeiro)
+    chats.sort((a, b) => {
+      const aTime = a.lastMessageAt?.toMillis?.() || a.lastMessageAt || 0;
+      const bTime = b.lastMessageAt?.toMillis?.() || b.lastMessageAt || 0;
+      return bTime - aTime; // Descendente
+    });
+
     callback(chats);
+  }, (error) => {
+    // Silenciar erros de índice - não bloquear a UI
+    console.warn('⚠️ Erro no listener de chats (índice pode estar sendo criado):', error.message);
   });
 }
 
@@ -460,6 +565,67 @@ export async function adminInterveneChatNotify(chatId: string): Promise<void> {
     console.error('❌ Erro ao admin intervir:', error);
     throw error;
   }
+}
+
+// ===========================
+// ⌨️ INDICADOR DE DIGITAÇÃO
+// ===========================
+
+/**
+ * Atualizar status de digitação no chat
+ */
+export async function updateChatTypingStatus(
+  chatId: string,
+  userId: string,
+  userType: 'client' | 'professional' | 'admin',
+  isTyping: boolean
+): Promise<void> {
+  try {
+    const chatRef = doc(db, 'chats', chatId);
+    const updateData: any = {};
+    // Removido updatedAt para evitar loops de atualização
+
+    if (userType === 'client') {
+      updateData.isTypingClient = isTyping;
+      updateData.lastTypingAtClient = isTyping ? serverTimestamp() : null;
+    } else if (userType === 'professional') {
+      updateData.isTypingProfessional = isTyping;
+      updateData.lastTypingAtProfessional = isTyping ? serverTimestamp() : null;
+    } else if (userType === 'admin') {
+      updateData.isTypingAdmin = isTyping;
+      updateData.lastTypingAtAdmin = isTyping ? serverTimestamp() : null;
+    }
+
+    await updateDoc(chatRef, updateData);
+  } catch (error) {
+    // Silenciar erros de digitação - não crítico
+  }
+}
+
+/**
+ * Ouvir status de digitação de um chat em tempo real
+ */
+export function listenToChatTypingStatus(
+  chatId: string,
+  callback: (isClientTyping: boolean, isProfessionalTyping: boolean, isAdminTyping: boolean) => void
+): Unsubscribe {
+  const chatRef = doc(db, 'chats', chatId);
+  return onSnapshot(chatRef, (doc) => {
+    if (doc.exists()) {
+      const chatData = doc.data() as Chat;
+      const now = Timestamp.now().toMillis();
+      const typingThreshold = 5000; // 5 segundos
+
+      const isClientTyping = chatData.isTypingClient && 
+                             (now - (chatData.lastTypingAtClient?.toMillis() || 0) < typingThreshold);
+      const isProfessionalTyping = chatData.isTypingProfessional && 
+                                   (now - (chatData.lastTypingAtProfessional?.toMillis() || 0) < typingThreshold);
+      const isAdminTyping = chatData.isTypingAdmin && 
+                            (now - (chatData.lastTypingAtAdmin?.toMillis() || 0) < typingThreshold);
+      
+      callback(isClientTyping, isProfessionalTyping, isAdminTyping);
+    }
+  });
 }
 
 

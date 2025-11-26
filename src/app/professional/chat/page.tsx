@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
-import { auth } from '@/lib/firebase';
+import { auth, db } from '@/lib/firebase';
+import { doc, getDoc } from 'firebase/firestore';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -11,17 +12,7 @@ import {
   User, Send
 } from 'lucide-react';
 import ProfessionalBottomNav from '@/components/ProfessionalBottomNav';
-
-interface Chat {
-  id: string;
-  otherUser: {
-    name: string;
-    avatar?: string;
-  };
-  lastMessage: string;
-  timestamp: Date;
-  unread: boolean;
-}
+import { listenToUserChats, Chat } from '@/services/chat';
 
 export default function ProfessionalChatPage() {
   const { user } = useAuth();
@@ -30,17 +21,64 @@ export default function ProfessionalChatPage() {
   const [chats, setChats] = useState<Chat[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [clientPhotos, setClientPhotos] = useState<Record<string, string>>({});
+  const fetchedPhotosRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    // Simular carregamento
-    setTimeout(() => {
-      setLoading(false);
-    }, 1000);
-  }, [user]);
+    if (!user) {
+      router.push('/professional/dashboard');
+      return;
+    }
 
-  const filteredChats = chats.filter(chat =>
-    chat.otherUser.name.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+    setLoading(true);
+    
+    // Ouvir chats do profissional em tempo real
+    const unsubscribe = listenToUserChats(user.uid, 'professional', (chatsData) => {
+      setChats(chatsData);
+      setLoading(false);
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [user, router]);
+
+  // Buscar fotos de perfil dos clientes quando os chats mudarem
+  useEffect(() => {
+    if (!chats.length) return;
+
+    chats.forEach((chat) => {
+      if (chat.clientId && !fetchedPhotosRef.current.has(chat.clientId)) {
+        fetchedPhotosRef.current.add(chat.clientId);
+        
+        // Buscar foto do cliente
+        getDoc(doc(db, 'users', chat.clientId))
+          .then(clientDoc => {
+            if (clientDoc.exists()) {
+              const clientData = clientDoc.data();
+              const photo = clientData.photoURL || clientData.avatar;
+              if (photo) {
+                setClientPhotos(prev => ({
+                  ...prev,
+                  [chat.clientId]: photo
+                }));
+              }
+            }
+          })
+          .catch(error => {
+            console.error('Erro ao buscar foto do cliente:', error);
+          });
+      }
+    });
+  }, [chats]);
+
+  const filteredChats = chats.filter(chat => {
+    // Se o usuário atual é o profissional, o outro usuário é o cliente
+    const otherUserName = chat.professionalId === user?.uid 
+      ? chat.clientName 
+      : chat.professionalName;
+    return otherUserName?.toLowerCase().includes(searchQuery.toLowerCase());
+  });
 
   return (
     <div className="layout-professional min-h-screen pb-24">
@@ -141,42 +179,68 @@ export default function ProfessionalChatPage() {
               </p>
             </div>
           ) : (
-            filteredChats.map((chat) => (
-              <Link
-                key={chat.id}
-                href={`/professional/chat/${chat.id}`}
-                className="block bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 hover:border-[var(--primary-orange)]/60 rounded-xl p-4 transition-all"
-              >
-                <div className="flex items-center gap-4">
-                  <div className="relative flex-shrink-0">
-                    <div className="w-12 h-12 rounded-full bg-gradient-to-r from-[var(--primary-orange)] to-orange-600 flex items-center justify-center">
-                      <User className="h-6 w-6 text-white" />
-                    </div>
-                    {chat.unread && (
-                      <div className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 rounded-full border-2 border-neutral-black"></div>
-                    )}
-                  </div>
+            filteredChats.map((chat) => {
+              // Se o usuário atual é o profissional, o outro usuário é o cliente
+              const isCurrentUserProfessional = chat.professionalId === user?.uid;
+              const otherUserName = isCurrentUserProfessional 
+                ? chat.clientName 
+                : chat.professionalName;
+              const unreadCount = isCurrentUserProfessional 
+                ? chat.unreadCountProfessional 
+                : chat.unreadCountClient;
+              const hasUnread = (unreadCount || 0) > 0;
+              const lastMessageDate = chat.lastMessageAt?.toDate 
+                ? chat.lastMessageAt.toDate() 
+                : chat.lastMessageAt 
+                  ? new Date(chat.lastMessageAt) 
+                  : new Date();
+              const clientPhoto = chat.clientId ? clientPhotos[chat.clientId] : null;
 
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between mb-1">
-                      <h3 className="font-bold text-white truncate">
-                        {chat.otherUser.name}
-                      </h3>
-                      <span className="text-xs text-gray-400">
-                        {chat.timestamp.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}
-                      </span>
+              return (
+                <Link
+                  key={chat.id}
+                  href={`/professional/chat/${chat.id}`}
+                  className="block bg-neutral-black-light/50 border border-[var(--primary-orange)]/30 hover:border-[var(--primary-orange)]/60 rounded-xl p-4 transition-all"
+                >
+                  <div className="flex items-center gap-4">
+                    <div className="relative flex-shrink-0">
+                      {clientPhoto ? (
+                        <img 
+                          src={clientPhoto} 
+                          alt={otherUserName || 'Cliente'}
+                          className="w-12 h-12 rounded-full object-cover border-2 border-[var(--primary-orange)]/30"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-full bg-gradient-to-r from-[var(--primary-orange)] to-orange-600 flex items-center justify-center">
+                          <User className="h-6 w-6 text-white" />
+                        </div>
+                      )}
+                      {hasUnread && (
+                        <div className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 rounded-full border-2 border-neutral-black"></div>
+                      )}
                     </div>
-                    <p className={`text-sm truncate ${
-                      chat.unread ? 'text-white font-semibold' : 'text-gray-400'
-                    }`}>
-                      {chat.lastMessage}
-                    </p>
-                  </div>
 
-                  <Send className="h-5 w-5 text-gray-600 flex-shrink-0" />
-                </div>
-              </Link>
-            ))
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between mb-1">
+                        <h3 className="font-bold text-white truncate">
+                          {otherUserName || 'Cliente'}
+                        </h3>
+                        <span className="text-xs text-gray-400">
+                          {lastMessageDate.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}
+                        </span>
+                      </div>
+                      <p className={`text-sm truncate ${
+                        hasUnread ? 'text-white font-semibold' : 'text-gray-400'
+                      }`}>
+                        {chat.lastMessage || 'Nenhuma mensagem'}
+                      </p>
+                    </div>
+
+                    <Send className="h-5 w-5 text-gray-600 flex-shrink-0" />
+                  </div>
+                </Link>
+              );
+            })
           )}
         </div>
       </div>

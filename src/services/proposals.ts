@@ -63,6 +63,8 @@ export async function createProposal(data: CreateProposalData): Promise<string> 
       throw new Error('Você já enviou uma proposta para este pedido');
     }
 
+    // Removido: verificação de limite de propostas (não há mais limite)
+
     const proposal = {
       ...data,
       status: 'pending' as ProposalStatus,
@@ -127,17 +129,26 @@ async function getProposalByProfessionalAndRequest(
 // Buscar todas as propostas de um pedido
 export async function getProposalsForServiceRequest(serviceRequestId: string): Promise<Proposal[]> {
   try {
+    // Query simplificada - apenas where, sem orderBy para evitar índice composto
     const q = query(
       collection(db, 'proposals'),
-      where('serviceRequestId', '==', serviceRequestId),
-      orderBy('createdAt', 'desc')
+      where('serviceRequestId', '==', serviceRequestId)
     );
 
     const querySnapshot = await getDocs(q);
-    return querySnapshot.docs.map(doc => ({
+    const proposals = querySnapshot.docs.map(doc => ({
       id: doc.id,
       ...doc.data()
     })) as Proposal[];
+    
+    // Ordenar no cliente por createdAt (mais recente primeiro)
+    proposals.sort((a, b) => {
+      const aTime = a.createdAt?.toMillis?.() || a.createdAt || 0;
+      const bTime = b.createdAt?.toMillis?.() || b.createdAt || 0;
+      return bTime - aTime; // Descendente
+    });
+    
+    return proposals;
   } catch (error) {
     console.error('❌ Erro ao buscar propostas do pedido:', error);
     throw error;
@@ -184,7 +195,7 @@ export async function updateProposalStatus(
 }
 
 // Aceitar proposta
-export async function acceptProposal(proposalId: string): Promise<void> {
+export async function acceptProposal(proposalId: string, couponCode?: string): Promise<void> {
   try {
     // Buscar a proposta
     const proposal = await getProposal(proposalId);
@@ -208,7 +219,7 @@ export async function acceptProposal(proposalId: string): Promise<void> {
     const { db } = await import('@/lib/firebase');
     
     const serviceRequestRef = doc(db, 'service_requests', proposal.serviceRequestId);
-    await updateDoc(serviceRequestRef, {
+    const updateData = {
       status: 'accepted',
       acceptedProposalId: proposalId,
       acceptedProfessionalId: proposal.professionalId,
@@ -219,7 +230,17 @@ export async function acceptProposal(proposalId: string): Promise<void> {
         email: proposal.professionalEmail
       },
       updatedAt: serverTimestamp()
+    };
+    
+    console.log('📝 Atualizando pedido com dados:', {
+      serviceRequestId: proposal.serviceRequestId,
+      acceptedProfessionalId: proposal.professionalId,
+      status: 'accepted'
     });
+    
+    await updateDoc(serviceRequestRef, updateData);
+    
+    console.log('✅ Pedido atualizado com sucesso:', proposal.serviceRequestId);
 
     // 🔥 CRIAR E PROCESSAR PAGAMENTO AUTOMATICAMENTE
     try {
@@ -241,16 +262,65 @@ export async function acceptProposal(proposalId: string): Promise<void> {
       }
 
       if (paymentAmount > 0 && serviceData?.clientId) {
+        let finalAmount = paymentAmount;
+        let discountAmount = 0;
+        
+        // 🔥 Aplicar cupom se fornecido
+        if (couponCode) {
+          try {
+            const { validateCoupon } = await import('./coupons');
+            const validation = await validateCoupon(
+              couponCode,
+              serviceData.clientId,
+              'client',
+              paymentAmount
+            );
+            
+            if (validation.valid && validation.discountAmount) {
+              discountAmount = validation.discountAmount;
+              finalAmount = paymentAmount - discountAmount;
+              console.log(`✅ Cupom aplicado: ${couponCode}, desconto: R$ ${discountAmount.toFixed(2)}`);
+            } else {
+              console.warn(`⚠️ Cupom inválido: ${validation.error}`);
+              // Não bloquear a aceitação se o cupom for inválido, apenas ignorar
+            }
+          } catch (couponError) {
+            console.warn('⚠️ Erro ao validar cupom:', couponError);
+            // Não bloquear a aceitação se houver erro no cupom
+          }
+        }
+        
         // Criar pagamento
         const paymentId = await createPayment({
           serviceRequestId: proposal.serviceRequestId,
           proposalId: proposalId,
           clientId: serviceData.clientId,
           professionalId: proposal.professionalId,
-          amount: paymentAmount,
+          amount: finalAmount,
+          originalAmount: paymentAmount,
+          couponCode: couponCode && discountAmount > 0 ? couponCode.toUpperCase() : undefined,
+          couponDiscount: discountAmount > 0 ? discountAmount : undefined,
           method: 'wallet', // Usar carteira interna
           gateway: 'internal'
         });
+        
+        // 🔥 Aplicar cupom no pagamento se válido
+        if (couponCode && discountAmount > 0) {
+          try {
+            const { applyCoupon } = await import('./coupons');
+            await applyCoupon(
+              couponCode,
+              serviceData.clientId,
+              'client',
+              paymentId,
+              proposal.serviceRequestId,
+              paymentAmount
+            );
+          } catch (applyError) {
+            console.warn('⚠️ Erro ao aplicar cupom no pagamento:', applyError);
+            // Não bloquear o fluxo se houver erro
+          }
+        }
         
         console.log('✅ Pagamento criado automaticamente:', paymentId);
         
@@ -278,6 +348,37 @@ export async function acceptProposal(proposalId: string): Promise<void> {
       }
       // Outros erros não bloqueiam a aceitação da proposta
       console.warn('⚠️ Erro ao criar pagamento automático (não crítico):', paymentError);
+    }
+
+    // 🔔 NOTIFICAR PROFISSIONAL SOBRE PROPOSTA ACEITA
+    try {
+      const { notifyProposalAccepted } = await import('@/services/notifications');
+      const serviceRequestDoc = await getDoc(serviceRequestRef);
+      const serviceData = serviceRequestDoc.data();
+      
+      // Buscar nome do cliente
+      let clientName = 'Cliente';
+      if (serviceData?.clientId) {
+        try {
+          const clientDoc = await getDoc(doc(db, 'users', serviceData.clientId));
+          if (clientDoc.exists()) {
+            const clientData = clientDoc.data();
+            clientName = clientData.name || clientData.displayName || 'Cliente';
+          }
+        } catch (clientError) {
+          console.warn('⚠️ Erro ao buscar nome do cliente para notificação:', clientError);
+        }
+      }
+      
+      await notifyProposalAccepted(
+        proposal.professionalId,
+        proposalId,
+        clientName
+      );
+      console.log('✅ Notificação enviada ao profissional sobre proposta aceita');
+    } catch (notifyError) {
+      console.warn('⚠️ Erro ao notificar profissional (não crítico):', notifyError);
+      // Não bloquear a aceitação se a notificação falhar
     }
 
     console.log('✅ Proposta aceita e outras rejeitadas:', proposalId);
@@ -314,11 +415,10 @@ export function listenToProfessionalProposals(
   professionalId: string,
   callback: (proposals: Proposal[]) => void
 ): () => void {
+  // Query simplificada - apenas where, sem orderBy para evitar índice composto
   const q = query(
     collection(db, 'proposals'),
-    where('professionalId', '==', professionalId),
-    orderBy('createdAt', 'desc'),
-    limit(50)
+    where('professionalId', '==', professionalId)
   );
 
   return onSnapshot(q, (querySnapshot) => {
@@ -327,7 +427,17 @@ export function listenToProfessionalProposals(
       ...doc.data()
     })) as Proposal[];
     
-    callback(proposals);
+    // Ordenar no cliente por createdAt (mais recente primeiro)
+    proposals.sort((a, b) => {
+      const aTime = a.createdAt?.toMillis?.() || a.createdAt || 0;
+      const bTime = b.createdAt?.toMillis?.() || b.createdAt || 0;
+      return bTime - aTime; // Descendente
+    });
+    
+    callback(proposals.slice(0, 50)); // Limitar a 50 no cliente
+  }, (error) => {
+    // Silenciar erros de índice - não bloquear a UI
+    console.warn('⚠️ Erro no listener de propostas (índice pode estar sendo criado):', error.message);
   });
 }
 
@@ -336,11 +446,10 @@ export function listenToServiceProposals(
   serviceRequestId: string,
   callback: (proposals: Proposal[]) => void
 ): () => void {
+  // Query simplificada - apenas where, sem orderBy para evitar índice composto
   const q = query(
     collection(db, 'proposals'),
-    where('serviceRequestId', '==', serviceRequestId),
-    orderBy('createdAt', 'desc'),
-    limit(50)
+    where('serviceRequestId', '==', serviceRequestId)
   );
 
   return onSnapshot(q, (querySnapshot) => {
@@ -349,7 +458,17 @@ export function listenToServiceProposals(
       ...doc.data()
     })) as Proposal[];
     
-    callback(proposals);
+    // Ordenar no cliente por createdAt (mais recente primeiro)
+    proposals.sort((a, b) => {
+      const aTime = a.createdAt?.toMillis?.() || a.createdAt || 0;
+      const bTime = b.createdAt?.toMillis?.() || b.createdAt || 0;
+      return bTime - aTime; // Descendente
+    });
+    
+    callback(proposals.slice(0, 50)); // Limitar a 50 no cliente
+  }, (error) => {
+    // Silenciar erros de índice - não bloquear a UI
+    console.warn('⚠️ Erro no listener de propostas (índice pode estar sendo criado):', error.message);
   });
 }
 

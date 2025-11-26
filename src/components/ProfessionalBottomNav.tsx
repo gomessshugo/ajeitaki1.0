@@ -11,7 +11,8 @@ import {
   User,
   Wallet,
   BarChart3,
-  Settings
+  Settings,
+  Image
 } from 'lucide-react';
 
 const ProfessionalBottomNav = () => {
@@ -32,6 +33,12 @@ const ProfessionalBottomNav = () => {
       href: '/professional/jobs'
     },
     {
+      id: 'agenda',
+      label: 'Agenda',
+      icon: Calendar,
+      href: '/professional/agenda'
+    },
+    {
       id: 'wallet',
       label: 'Carteira',
       icon: Wallet,
@@ -42,12 +49,6 @@ const ProfessionalBottomNav = () => {
       label: 'Chat',
       icon: MessageSquare,
       href: '/professional/chat'
-    },
-    {
-      id: 'profile',
-      label: 'Perfil',
-      icon: User,
-      href: '/professional/perfil'
     }
   ];
 

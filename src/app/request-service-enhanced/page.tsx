@@ -37,6 +37,7 @@ interface FormData {
     urgency: 'low' | 'medium' | 'high' | 'urgent';
   };
   images: string[];
+  imageFiles?: File[];
 }
 
 const categoryIcons: { [key: string]: any } = {
@@ -77,7 +78,8 @@ export default function EnhancedRequestService() {
       flexible: true,
       urgency: 'medium'
     },
-    images: []
+    images: [],
+    imageFiles: []
   });
 
   useEffect(() => {
@@ -142,28 +144,34 @@ export default function EnhancedRequestService() {
 
     Array.from(files).forEach(file => {
       if (file.size > 5 * 1024 * 1024) {
-        toast.error('Arquivo muito grande. Máximo 5MB por imagem.');
+        addToast({ type: 'error', title: 'Erro', message: 'Arquivo muito grande. Máximo 5MB por imagem.' });
         return;
       }
 
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const result = e.target?.result as string;
-        setFormData(prev => ({
-          ...prev,
-          images: [...prev.images, result]
-        }));
-      };
-      reader.readAsDataURL(file);
+      // Armazenar o arquivo File para upload posterior
+      setFormData(prev => ({
+        ...prev,
+        imageFiles: [...(prev as any).imageFiles || [], file],
+        images: [...prev.images, URL.createObjectURL(file)] // Preview temporário
+      }));
     });
   };
 
   // 🔥 FUNÇÃO PARA REMOVER IMAGEM
   const removeImage = (index: number) => {
-    setFormData(prev => ({
-      ...prev,
-      images: prev.images.filter((_, i) => i !== index)
-    }));
+    setFormData(prev => {
+      const newImages = prev.images.filter((_, i) => i !== index);
+      const newImageFiles = (prev.imageFiles || []).filter((_, i) => i !== index);
+      // Revogar URL do objeto para liberar memória
+      if (prev.images[index]?.startsWith('blob:')) {
+        URL.revokeObjectURL(prev.images[index]);
+      }
+      return {
+        ...prev,
+        images: newImages,
+        imageFiles: newImageFiles
+      };
+    });
   };
 
   const handleSubmit = async () => {
@@ -176,6 +184,38 @@ export default function EnhancedRequestService() {
 
     setLoading(true);
     try {
+      // 🔥 FAZER UPLOAD DAS IMAGENS PARA FIREBASE STORAGE
+      let imageUrls: string[] = [];
+      
+      if (formData.imageFiles && formData.imageFiles.length > 0) {
+        try {
+          const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
+          const { storage } = await import('@/lib/firebase');
+          
+          for (const file of formData.imageFiles) {
+            const fileExtension = file.name.split('.').pop() || 'jpg';
+            const fileName = `service-request_${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExtension}`;
+            const storagePath = `service-requests/${user.uid}/${fileName}`;
+            const storageRef = ref(storage, storagePath);
+            
+            console.log('📤 Fazendo upload de imagem:', fileName);
+            const snapshot = await uploadBytes(storageRef, file);
+            const url = await getDownloadURL(snapshot.ref);
+            imageUrls.push(url);
+            console.log('✅ Imagem enviada:', url);
+          }
+        } catch (uploadError: any) {
+          console.error('❌ Erro ao fazer upload das imagens:', uploadError);
+          addToast({ 
+            type: 'error', 
+            title: 'Erro no Upload', 
+            message: 'Erro ao enviar imagens. Tente novamente.' 
+          });
+          setLoading(false);
+          return;
+        }
+      }
+
       const serviceRequest = {
         title: formData.title,
         description: formData.description,
@@ -193,7 +233,8 @@ export default function EnhancedRequestService() {
           ...formData.scheduling,
           preferredDate: formData.scheduling.preferredDate ? new Date(formData.scheduling.preferredDate) : undefined
         },
-        images: formData.images,
+        images: imageUrls, // Usar URLs do Storage, não base64
+        imageUrl: imageUrls[0] || null, // Primeira imagem como fallback
         status: 'open' as const,
         proposals: []
       };

@@ -10,7 +10,8 @@ import Link from 'next/link';
 import {
   Settings as SettingsIcon, Award, LogOut, Sun, Moon,
   Bell, Lock, Globe, Eye, HelpCircle, Shield, ChevronRight,
-  User, Mail, CreditCard, Database, Trash2, Star, BadgeCheck
+  User, Mail, CreditCard, Database, Trash2, Star, BadgeCheck,
+  Calendar, Clock, Image
 } from 'lucide-react';
 import ProfessionalBottomNav from '@/components/ProfessionalBottomNav';
 
@@ -40,12 +41,15 @@ export default function ProfessionalSettingsPage() {
           toggle: true
         },
         { icon: Globe, label: 'Idioma', href: '#', description: 'Português (Brasil)' },
-        { icon: Bell, label: 'Notificações', href: '#', description: 'Alertas de trabalhos' }
+        { icon: Bell, label: 'Notificações', href: '/professional/notifications', description: 'Ver notificações' }
       ]
     },
     {
       title: 'Serviços',
       items: [
+        { icon: Calendar, label: 'Agenda', href: '/professional/agenda', description: 'Ver agendamentos' },
+        { icon: Clock, label: 'Disponibilidade', href: '/professional/settings/availability', description: 'Configurar horários de atendimento' },
+        { icon: Image, label: 'Portfólio', href: '/professional/portfolio', description: 'Gerenciar trabalhos anteriores' },
         { icon: Star, label: 'Categorias', href: '#', description: 'Especialidades e serviços' },
         { icon: Eye, label: 'Visibilidade', href: '#', description: 'Controle de perfil público' }
       ]

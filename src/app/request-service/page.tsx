@@ -83,6 +83,8 @@ export default function RequestServicePage() {
       return;
     }
 
+    // Removido: verificação de limite de pedidos (não há mais limite)
+
     setLoading(true);
     try {
       let imageUrl: string | null = null;

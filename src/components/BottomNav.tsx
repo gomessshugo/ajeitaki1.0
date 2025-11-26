@@ -2,10 +2,15 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Home, FileText, MessageCircle, User, Wallet } from 'lucide-react';
+import { Home, FileText, MessageCircle, User, Wallet, Heart } from 'lucide-react';
 
 const BottomNav = () => {
   const pathname = usePathname();
+
+  // Não mostrar o BottomNav na página de chat individual
+  if (pathname?.startsWith('/chat/')) {
+    return null;
+  }
 
   const navItems = [
     {
@@ -24,9 +29,9 @@ const BottomNav = () => {
       label: 'Chat',
     },
     {
-      href: '/carteira',
-      icon: Wallet,
-      label: 'Carteira',
+      href: '/cliente/favoritos',
+      icon: Heart,
+      label: 'Favoritos',
     },
     {
       href: '/perfil',
@@ -36,7 +41,7 @@ const BottomNav = () => {
   ];
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 bg-gradient-to-t from-neutral-black/98 to-neutral-black-light/95 backdrop-blur-2xl border-t border-[var(--primary-orange)]/40 px-2 py-2 z-50 shadow-2xl shadow-neutral-black/50 w-full">
+    <nav className="fixed bottom-0 left-0 right-0 bg-gradient-to-t from-neutral-black/98 to-neutral-black/98 backdrop-blur-2xl border-t border-[var(--primary-orange)]/40 px-2 py-2 z-50 shadow-2xl shadow-neutral-black/50 w-full">
       <div className="flex justify-around max-w-screen-lg mx-auto gap-1 sm:gap-2">
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -49,7 +54,7 @@ const BottomNav = () => {
               className={`flex flex-col items-center py-3 px-2 sm:px-4 rounded-2xl transition-all duration-300 min-w-[60px] sm:min-w-[70px] relative tap-animation ${
                 isActive
                   ? 'text-white bg-gradient-to-br from-[var(--primary-orange)] to-orange-600 scale-110 shadow-lg shadow-[var(--primary-orange)]/30'
-                  : 'text-gray-400 hover:text-white hover:bg-neutral-black-light/50 active:scale-95'
+                  : 'text-gray-300 hover:text-white hover:bg-neutral-black-light/50 active:scale-95'
               }`}
               style={{
                 WebkitTapHighlightColor: 'transparent',
@@ -65,7 +70,7 @@ const BottomNav = () => {
                 }`}
               />
               <span className={`text-xs mt-1 transition-all duration-300 font-semibold ${
-                isActive ? 'text-white' : 'text-gray-400'
+                isActive ? 'text-white' : 'text-gray-300'
               }`}>
                 {item.label}
               </span>

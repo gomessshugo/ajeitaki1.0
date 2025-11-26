@@ -48,3 +48,6 @@ temp-pages/
 # IDE
 .vscode/
 .idea/
+
+# Firebase Service Account (contém credenciais privadas)
+firebase-service-account.json
